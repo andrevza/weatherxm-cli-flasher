@@ -169,7 +169,7 @@ function parseArgs(argv: string[]): Args {
     if (out.cacheDirectory && !(['firmware', 'flash', 'check'].includes(out.command) || (out.command === 'ota' && out.subcommand === 'activate'))) throw new Error('--cache-dir is supported only by firmware, check, flash, and ota activate commands');
     if (out.command === 'firmware' && !['list', 'download', 'compare'].includes(out.subcommand ?? '')) throw new Error('firmware supports list, download, and compare');
     if (out.command === 'firmware' && out.subcommand === 'list' && (out.offline || out.cacheDirectory)) throw new Error('firmware list reads the catalog directly and does not accept --offline or --cache-dir');
-    if (out.command === 'firmware' && out.subcommand === 'download' && !['weatherxm', 'meshtastic'].includes(out.target ?? '')) throw new Error('firmware download requires weatherxm or meshtastic');
+    if (out.command === 'firmware' && out.subcommand === 'download' && !out.target) throw new Error('firmware download requires a firmware family or exact catalog identifier');
     if (out.command === 'firmware' && out.subcommand === 'compare' && (!out.backupPath || (Boolean(out.firmwareKey) === Boolean(out.firmwareFile)))) throw new Error('firmware compare requires --backup and exactly one of --firmware <key> or --firmware-file <path>');
     if (out.outputFile && out.command !== 'backup' && !(out.command === 'ota' && out.subcommand === 'backup') && out.command !== 'monitor' && !out.monitor) throw new Error('--output is supported by backup or monitor');
     if (out.bootLogOutput && !(out.command === 'ota' && ['activate', 'restore'].includes(out.subcommand ?? ''))) throw new Error('--boot-log-output is supported only by ota activate and ota restore');
@@ -474,7 +474,7 @@ async function main() {
     progress.finish('complete');
     const rows = catalogRows(manifest);
     if (args.json) process.stdout.write(`${JSON.stringify(rows, null, 2)}\n`);
-    else for (const fw of rows) process.stdout.write(`${fw.key.padEnd(20)} ${fw.label}  ${fw.bytes} bytes  sha256:${fw.sha256}\n`);
+    else for (const fw of rows) process.stdout.write(`${fw.key.padEnd(20)} ${fw.label}${fw.experimental ? ' [EXPERIMENTAL]' : ''}  ${fw.downloadable ? `${fw.bytes} bytes  sha256:${fw.sha256}` : 'NOT DOWNLOADABLE: missing manifest URL or integrity metadata'}\n`);
     return;
   }
   if (args.command === 'firmware' && args.subcommand === 'download') {
@@ -483,13 +483,14 @@ async function main() {
       const firmware = await getOfficialFirmware({ key: args.target!, manifestUrl: args.manifest, version: args.firmwareVersion,
         offline: args.offline, cacheDirectory: args.cacheDirectory, progress: (event) => progress.event(event) });
       progress.finish('complete', firmware.reused ? 'verified cache entry reused' : 'downloaded and cryptographically verified');
-      const result = { outcome: 'FIRMWARE VERIFIED', name: firmware.entry.name, key: args.target, version: firmware.entry.version,
+      const experimental = /(?:experimental|_exp(?:_|$)|\bexp\b)/i.test(`${args.target} ${firmware.entry.label ?? ''}`);
+      const result = { outcome: 'FIRMWARE VERIFIED', name: firmware.entry.name, key: args.target, version: firmware.entry.version, experimental,
         expectedSize: firmware.entry.bytes, expectedSha256: firmware.entry.sha256, actualSha256: firmware.verified.sha256,
         cachePath: firmware.cachePath, reused: firmware.reused, descriptor: firmware.descriptor,
         imageFormatValid: firmware.signature.imageFormatValid, imageDigestValid: firmware.signature.imageDigestValid,
         signatureVerified: firmware.signature.signatureValid, deviceSignerTrust: 'NOT CHECKED — requires read-only evidence from a specific gateway' };
       if (args.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      else process.stdout.write(`FIRMWARE VERIFIED\n${result.name} ${result.version}\nSize: ${result.expectedSize} bytes\nSHA-256: ${result.actualSha256}\nImage structure: ${result.imageFormatValid ? 'VALID' : 'INVALID'}\nSecure Boot V2 signature: ${result.signatureVerified ? 'VERIFIED OFFLINE' : 'NOT VERIFIED'}\nDevice signer trust: ${result.deviceSignerTrust}\nCache: ${result.cachePath}${result.reused ? ' (reused)' : ' (saved)'}\n`);
+      else process.stdout.write(`FIRMWARE VERIFIED${experimental ? ' [EXPERIMENTAL]' : ''}\n${result.name} ${result.version}${experimental ? ' (experimental)' : ''}\nSize: ${result.expectedSize} bytes\nSHA-256: ${result.actualSha256}\nImage structure: ${result.imageFormatValid ? 'VALID' : 'INVALID'}\nSecure Boot V2 signature: ${result.signatureVerified ? 'VERIFIED OFFLINE' : 'NOT VERIFIED'}\nDevice signer trust: ${result.deviceSignerTrust}\nCache: ${result.cachePath}${result.reused ? ' (reused)' : ' (saved)'}\nDownload verification does not authorize staging or activation.\n`);
     } catch (error) {
       progress.finish('failed');
       const report = { outcome: 'FIRMWARE DOWNLOAD FAILED', error: error instanceof Error ? error.message : String(error) };

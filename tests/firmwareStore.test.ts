@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getOfficialFirmware } from '../src/firmwareStore.js';
+import { resolveCatalogFirmware } from '../src/catalog.js';
 import { WG1200_CONSTANTS } from '../src/upstream/flasher/constants.js';
+import type { FirmwareManifest } from '../src/upstream/flasher/manifest.js';
 import { createSignedWeatherXmImage } from './fixtures/secureFirmware.js';
 
 const dirs: string[] = [];
@@ -36,6 +38,20 @@ function fetchMock(data: Uint8Array, options: { failFirstImage?: boolean; trunca
 }
 
 describe('verified persistent firmware cache', () => {
+  it('resolves stable defaults, exact legacy and experimental versions, and rejects missing or ambiguous versions', () => {
+    const data = createSignedWeatherXmImage().data;
+    const manifest = manifestFor(data) as FirmwareManifest;
+    manifest.firmwares.weatherxm_0_6_2 = { ...manifest.firmwares.weatherxm, version: '0.6.2', label: 'WeatherXM v0.6.2', file: 'legacy.bin' };
+    manifest.firmwares.weatherxm_0_9_4_exp = { ...manifest.firmwares.weatherxm, version: '0.9.4', label: 'WeatherXM v0.9.4 experimental', file: 'experimental.bin' };
+    expect(resolveCatalogFirmware(manifest, 'weatherxm').entry.version).toBe('0.8.34');
+    expect(resolveCatalogFirmware(manifest, 'weatherxm', '0.6.2').entry.version).toBe('0.6.2');
+    expect(resolveCatalogFirmware(manifest, 'weatherxm', '0.9.4').entry.version).toBe('0.9.4');
+    expect(resolveCatalogFirmware(manifest, 'weatherxm_0_9_4_exp').entry.version).toBe('0.9.4');
+    expect(() => resolveCatalogFirmware(manifest, 'weatherxm', '0.7.0')).toThrow(/unavailable.*no release was substituted/);
+    manifest.firmwares.weatherxm_0_9_4_duplicate = { ...manifest.firmwares.weatherxm_0_9_4_exp };
+    expect(() => resolveCatalogFirmware(manifest, 'weatherxm', '0.9.4')).toThrow(/ambiguous/);
+  });
+
   it('downloads exact release, verifies image/hash/signature, promotes atomically and reuses offline', async () => {
     const dir = await tempDir(); const { data } = createSignedWeatherXmImage(); const mock = fetchMock(data, { failFirstImage: true });
     const progress: Array<{ stage: string; completed?: number; total?: number }> = [];

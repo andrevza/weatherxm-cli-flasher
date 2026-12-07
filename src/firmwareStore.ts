@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, link, unlink, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fetchCatalog } from './catalog.js';
+import { fetchCatalog, resolveCatalogFirmware } from './catalog.js';
 import { parseAppDescriptor } from './upstream/flasher/appDescriptor.js';
 import { verifySecureBootV2Image } from './upstream/flasher/secureBoot.js';
 import type { FirmwareEntry, FirmwareManifest, VerifiedFirmware } from './upstream/flasher/manifest.js';
@@ -172,11 +172,7 @@ export async function getOfficialFirmware(input: {
     if (!cached) throw error;
     manifest = cached;
   }
-  const entry = manifest.firmwares[input.key];
-  if (!entry) throw new Error(`Firmware '${input.key}' is not in the validated official catalog`);
-  if (input.version && entry.version.replace(/^v/i, '') !== input.version.replace(/^v/i, '')) {
-    throw new Error(`Requested ${input.key} version ${input.version} is unavailable in the selected manifest (available: ${entry.version}); no release was substituted`);
-  }
+  const { entry } = resolveCatalogFirmware(manifest, input.key, input.version);
   const cachePath = cacheImagePath(entry.sha256, cacheDirectory);
   const cached = await readVerifiedCache(entry, input.manifestUrl, cacheDirectory);
   if (cached) {

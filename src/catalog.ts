@@ -22,5 +22,26 @@ export function catalogRows(manifest: FirmwareManifest) {
   return Object.entries(manifest.firmwares).map(([key, fw]) => ({
     key, name: fw.name, version: fw.version, label: fw.label ?? `${fw.name} v${fw.version}`,
     bytes: fw.bytes, sha256: fw.sha256, source: fw.source_repo, commit: fw.git_commit,
+    downloadable: Boolean(fw.file && fw.bytes > 0 && /^[a-f0-9]{64}$/i.test(fw.sha256)),
+    experimental: /(?:experimental|_exp(?:_|$)|\bexp\b)/i.test(`${key} ${fw.label ?? ''}`),
   }));
 }
+
+/** Resolve exact catalog IDs first, then a version within the requested family.
+ * The stable family key remains the default when no version is supplied. */
+export function resolveCatalogFirmware(manifest: FirmwareManifest, key: string, version?: string) {
+  const entries = Object.entries(manifest.firmwares);
+  const exact = manifest.firmwares[key];
+  if (exact && !version) return { key, entry: exact };
+  if (exact && version && normalizeVersion(exact.version) === normalizeVersion(version)) return { key, entry: exact };
+  const family = exact?.category ?? key;
+  if (!version) throw new Error(`Firmware '${key}' is not in the validated official catalog`);
+  const matches = entries.filter(([, entry]) => (entry.category ?? inferFamily(entry.name)) === family && normalizeVersion(entry.version) === normalizeVersion(version));
+  if (matches.length > 1) throw new Error(`Requested ${key} version ${version} is ambiguous in the selected manifest (${matches.map(([id]) => id).join(', ')})`);
+  if (matches.length === 1) return { key: matches[0][0], entry: matches[0][1] };
+  const available = entries.filter(([, entry]) => (entry.category ?? inferFamily(entry.name)) === family).map(([, entry]) => entry.version);
+  throw new Error(`Requested ${key} version ${version} is unavailable in the selected manifest (available: ${available.join(', ') || 'none'}); no release was substituted`);
+}
+
+function normalizeVersion(version: string) { return version.replace(/^v/i, '').trim(); }
+function inferFamily(name: string) { return /meshtastic/i.test(name) ? 'meshtastic' : /weatherxm/i.test(name) ? 'weatherxm' : ''; }
