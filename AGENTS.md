@@ -63,6 +63,23 @@ For a versioned standalone release, update `package.json` and `package-lock.json
 
 Do not treat a help output smoke test as verification that firmware presentation code is current.
 
+## Release platform coverage and validation
+
+Every release must account for all supported execution targets, even when a target is built by a separate workflow. Do not treat the stable workflow matrix as the complete platform inventory. Before preparing a release, inspect published stable and pre-release assets, existing release workflows, supported deployment environments, and platform-specific build/runtime instructions. Compare that history and documentation with the planned artifact matrix; previously released platform binaries must not silently disappear.
+
+| Target | Executable | Intended environment |
+| --- | --- | --- |
+| `linux-arm64` (glibc) | `weatherxm-flash-linux-arm64` | Debian, Ubuntu, and compatible Raspberry Pi Linux systems |
+| `linux-x64` (glibc) | `weatherxm-flash-linux-x64` | x86-64 Linux systems |
+| `darwin-arm64` | `weatherxm-flash-macos-arm64` | Apple Silicon Macs |
+| `linux-arm64-musl` | `weatherxm-flash-linux-arm64-musl-<release-version>` (the existing v0.1.1 build names it `weatherxm-flash-linux-arm64-musl-v0.1.1`) | Alpine Linux ARM64 containers, including compatible Home Assistant add-ons |
+
+Linux ARM64 glibc and Alpine ARM64 musl are distinct runtime targets. The glibc executable is not an Alpine binary; do not infer musl compatibility from architecture or from a successful glibc build. Check both the stable and pre-release workflows for platform coverage. If a supported target appears only in a pre-release workflow, flag that gap before publication; a separate workflow is not grounds for dropping the target.
+
+Before pushing a release commit or tag, verify that the planned release accounts for all four targets and that workflow artifact names and upload/download paths match the expected executables. Build local candidate executables for the included targets, check file format and architecture, run platform smoke and standalone regression tests, and verify candidate SHA-256 checksums. Test runtime compatibility in a suitable native or container environment where available. For `linux-arm64-musl`, explicitly run the produced executable in an Alpine/musl ARM64 environment and check the Alpine-specific smoke/SerialPort behavior. A successful image build is not proof that the resulting executable runs; report build and runtime results separately. Candidate checks do not replace verification of the final tagged executables: the clean tagged builds must pass their workflow tests and have their checksums and release asset paths verified before publication, as required above.
+
+Before publication, verify the release attaches each required executable and its checksum manifest as downloadable assets, and that every expected asset is accounted for. Do not mark a release READY when a supported platform or required validation is missing. If a target is intentionally excluded from a particular release, document the target and reason and obtain explicit approval before pushing its release tag or publishing; never silently remove a supported environment. These checks apply to future releases and are not tied to a firmware version.
+
 ## Implementation guidance
 
 - Prefer reusing values collected by `inspectDevice`; do not add flash reads just to format output.
