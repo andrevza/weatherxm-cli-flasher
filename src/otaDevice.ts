@@ -94,7 +94,7 @@ export type OtaStatusVerificationMode = 'fast' | 'thorough';
 type ActivationEvidence = { sourceImage: Uint8Array; sourceSha256: string; sourceMd5: string; sourceBoundary: ReturnType<typeof parseEsp32S3ImageBoundary>;
   descriptor: NonNullable<ReturnType<typeof parseAppDescriptor>>; mode: OtaStatusVerificationMode };
 
-function activationEvidence(sourceImage: Uint8Array, expectedSha256: string, expectedBytes: number, mode: OtaStatusVerificationMode): ActivationEvidence {
+export function createActivationEvidence(sourceImage: Uint8Array, expectedSha256: string, expectedBytes: number, mode: OtaStatusVerificationMode = 'fast'): ActivationEvidence {
   const sourceSha256 = createHash('sha256').update(sourceImage).digest('hex');
   const sourceBoundary = parseEsp32S3ImageBoundary(sourceImage);
   const descriptor = parseAppDescriptor(sourceImage.subarray(0, 4096));
@@ -107,7 +107,7 @@ function activationEvidence(sourceImage: Uint8Array, expectedSha256: string, exp
     mode };
 }
 
-type ActivationOptions = DeviceOptions & { verificationMode?: OtaStatusVerificationMode; firmwareVersion?: string; firmwareFile?: string; manifestUrl?: string };
+export type ActivationOptions = DeviceOptions & { verificationMode?: OtaStatusVerificationMode; firmwareVersion?: string; firmwareFile?: string; manifestUrl?: string; fetcher?: typeof fetch };
 
 async function loadActivationEvidence(options: ActivationOptions): Promise<ActivationEvidence> {
   options.progress?.stage(options.firmwareFile ? 'Reading and verifying selected local WeatherXM firmware' : 'Retrieving and verifying selected WeatherXM firmware');
@@ -115,15 +115,15 @@ async function loadActivationEvidence(options: ActivationOptions): Promise<Activ
   if (options.firmwareFile) {
     const data = new Uint8Array(await readFile(options.firmwareFile));
     const local = await createLocalStageOnlyFirmware(data, options.firmwareFile);
-    const evidence = activationEvidence(data, local.verified.sha256, data.byteLength, mode);
+    const evidence = createActivationEvidence(data, local.verified.sha256, data.byteLength, mode);
     options.progress?.finish('complete', 'local image digest and Secure Boot V2 signature verified; device trust will be checked live');
     return evidence;
   }
   const selected = await loadSelectedFirmware('weatherxm', options.manifestUrl ?? DEFAULT_MANIFEST_URL, {
     progress: (event) => options.progress?.event(event), version: options.firmwareVersion ?? '0.8.34', offline: options.offline,
-    cacheDirectory: options.cacheDirectory,
+    cacheDirectory: options.cacheDirectory, fetcher: options.fetcher,
   });
-  const evidence = activationEvidence(selected.verified.data, selected.entry.sha256, selected.entry.bytes, mode);
+  const evidence = createActivationEvidence(selected.verified.data, selected.entry.sha256, selected.entry.bytes, mode);
   if (selected.entry.version.replace(/^v/i, '') !== (options.firmwareVersion ?? '0.8.34').replace(/^v/i, '') &&
       !(evidence.descriptor.version.startsWith(`${selected.entry.version}-`) || evidence.descriptor.version.startsWith(`${selected.entry.version}+`))) {
     throw new Error('Activation blocked: selected inventory version does not match the embedded application descriptor');
@@ -148,17 +148,17 @@ async function loadRecoveryEvidence(header: Uint8Array, options: ActivationOptio
   let selected;
   try {
     selected = await loadSelectedFirmware('weatherxm', options.manifestUrl ?? DEFAULT_MANIFEST_URL, { version: installedVersion, offline: options.offline,
-      cacheDirectory: options.cacheDirectory, progress: (event) => options.progress?.event(event) });
+      cacheDirectory: options.cacheDirectory, fetcher: options.fetcher, progress: (event) => options.progress?.event(event) });
   } catch (error) {
     throw new Error(`Activation blocked: no verified inventory baseline matches recovery firmware ${descriptor.version}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const evidence = activationEvidence(selected.verified.data, selected.entry.sha256, selected.entry.bytes, mode);
+  const evidence = createActivationEvidence(selected.verified.data, selected.entry.sha256, selected.entry.bytes, mode);
   if (evidence.descriptor.version !== descriptor.version) throw new Error('Activation blocked: recovery inventory baseline descriptor does not exactly match the installed recovery version');
   options.progress?.finish('complete', `${selected.entry.version} recovery baseline verified`);
   return evidence;
 }
 
-async function inspectActivationEvidence(transport: any, inspection: any, options: ActivationOptions & { target: 'ota_0' | 'ota_1'; metadataBackupManifest?: string }, evidence: ActivationEvidence) {
+export async function inspectActivationEvidence(transport: any, inspection: any, options: ActivationOptions & { target: 'ota_0' | 'ota_1'; metadataBackupManifest?: string }, evidence: ActivationEvidence) {
   const raw = await readPartition(transport, WG1200_CONSTANTS.OTADATA.offset, WG1200_CONSTANTS.OTADATA.size, 'Reading OTA metadata', options.progress, options.signal);
   const analysis = analyzeOtaMetadata(raw, { factoryPresent: true });
   if (analysis.sectors.some((sector) => sector.state !== 'ERASED' && !sector.crcValid)) {
