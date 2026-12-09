@@ -39,27 +39,41 @@ export function formatBytes(value: number): string {
 }
 
 export function formatDuration(ms: number): string {
-  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  const durationMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+  if (durationMs < 1000) return `${Math.min(999, Math.round(durationMs))} ms`;
+  if (durationMs < 60_000) return `${Math.min(59.9, Math.round(durationMs / 100) / 10).toFixed(1)}s`;
+  const totalSeconds = Math.floor(durationMs / 1000);
+  const seconds = totalSeconds % 60;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m ${seconds}s`;
+  const hours = Math.floor(totalMinutes / 60);
+  return `${hours}h ${totalMinutes % 60}m ${seconds}s`;
+}
+
+/** ETA remains a clock reading while work is in progress. */
+export function formatEta(ms: number): string {
+  const seconds = Math.floor(Math.max(0, Number.isFinite(ms) ? ms : 0) / 1000);
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
 export function formatProgressLine(snapshot: ProgressSnapshot, tty = false, width = 100): string {
   const elapsed = formatDuration(snapshot.elapsedMs);
   if (snapshot.percent === null) {
-    if (snapshot.state === 'complete') return `${snapshot.stage} DONE (${(snapshot.elapsedMs / 1000).toFixed(1)}s)`;
-    if (snapshot.state === 'failed' || snapshot.state === 'cancelled') return `${snapshot.stage} ${snapshot.state.toUpperCase()} (${(snapshot.elapsedMs / 1000).toFixed(1)}s)${snapshot.detail && snapshot.detail !== 'active' ? ` — ${snapshot.detail}` : ''}`;
-    const waiting = snapshot.elapsedMs >= 5000 ? ` (still working; ${elapsed} elapsed)` : '';
+    if (snapshot.state === 'complete') return `${snapshot.stage} DONE (${elapsed})`;
+    if (snapshot.state === 'failed' || snapshot.state === 'cancelled') return `${snapshot.stage} ${snapshot.state.toUpperCase()} (${elapsed})${snapshot.detail && snapshot.detail !== 'active' ? ` — ${snapshot.detail}` : ''}`;
+    const waiting = snapshot.elapsedMs >= 5000 ? ` (still working; ${elapsed})` : '';
     return `${snapshot.stage}...${waiting}`;
   }
 
   const percent = snapshot.state === 'running' ? Math.min(99.9, snapshot.percent) : snapshot.percent;
   const detail = `${formatBytes(snapshot.completed!)} / ${formatBytes(snapshot.total!)}`;
   const speed = snapshot.speedBytesPerSecond === null ? '' : ` | ${formatBytes(snapshot.speedBytesPerSecond)}/s`;
-  const eta = snapshot.etaMs === null ? '' : ` | ETA ${formatDuration(snapshot.etaMs)}`;
-  const elapsedText = snapshot.elapsedMs >= 1000 || snapshot.state !== 'running' ? ` | ${elapsed} elapsed` : '';
+  const eta = snapshot.state === 'running' && snapshot.etaMs !== null ? ` | ETA ${formatEta(snapshot.etaMs)}` : '';
+  const elapsedText = snapshot.state === 'running' && !tty && snapshot.elapsedMs >= 1000 ? ` | ${elapsed}` : '';
   const stalled = snapshot.idleMs >= 15_000 && snapshot.state === 'running'
     ? ` | no byte progress for ${formatDuration(snapshot.idleMs)}; still active` : '';
-  const stateText = snapshot.state && snapshot.state !== 'running' ? ` — ${snapshot.state.toUpperCase()}${snapshot.state === 'failed' && snapshot.detail && snapshot.detail !== 'active' ? `: ${snapshot.detail}` : ''}` : '';
+  const stateText = snapshot.state && snapshot.state !== 'running'
+    ? ` | ${elapsed} — ${snapshot.state.toUpperCase()}${snapshot.state === 'failed' && snapshot.detail && snapshot.detail !== 'active' ? `: ${snapshot.detail}` : ''}` : '';
   if (!tty) return `${snapshot.stage}: ${percent.toFixed(1)}% | ${detail}${speed}${elapsedText}${eta}${stalled}${stateText}`;
   const barWidth = Math.max(4, Math.min(20, width - 42));
   const filled = Math.max(0, Math.min(barWidth, Math.floor(percent / 100 * barWidth)));
@@ -230,9 +244,7 @@ export class ProgressReporter {
     if (state === 'complete' && event.total !== undefined) event.completed = event.total;
     if (render) {
       const snapshot = progressSnapshot(event, this.startedAt, this.lastProgressAt, now, this.speed);
-      const text = state === 'complete' && snapshot.elapsedMs < 500
-        ? `${event.stage} DONE (${(snapshot.elapsedMs / 1000).toFixed(1)}s)`
-        : formatProgressLine(snapshot, this.options.tty, this.options.width?.() ?? 100);
+      const text = formatProgressLine(snapshot, this.options.tty, this.options.width?.() ?? 100);
       this.emitFinal(text);
     }
     this.current = null;

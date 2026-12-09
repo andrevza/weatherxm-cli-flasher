@@ -18,7 +18,7 @@ import { compareImageBytes, createInactiveBackup, createPartitionBackup, validat
 import { getApplicationEraseRange } from './upstream/flasher/writeGuard.js';
 import { DEFAULT_MANIFEST_URL } from './catalog.js';
 import { getOfficialFirmware, inspectFirmwareImage, type FirmwareProgress } from './firmwareStore.js';
-import type { ProgressReporter } from './progress.js';
+import { formatDuration, type ProgressReporter } from './progress.js';
 import { ConfirmationCancelledError, establishProtectedRegionSnapshot, RegionVerificationMismatch, verifyInactiveBackupFreshness, type RegionVerificationRecord, type VerificationMode } from './verification.js';
 
 export const STAGE_ONLY_WXM_0834_SHA256 = 'bb5af75dfe1b5df7d973110d834c8b7c26af983acc0ff2728900b3ca88dc19eb';
@@ -315,7 +315,7 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
           },
         });
         backupFreshnessChecks.push(result);
-        options.progress?.finish('complete', `${result.method}; ${result.algorithm} MATCH @ 0x${result.address.toString(16)} length ${result.length}; ${(result.elapsedMs / 1000).toFixed(1)}s`);
+        options.progress?.finish('complete', `${result.method}; ${result.algorithm} MATCH @ 0x${result.address.toString(16)} length ${result.length}; ${formatDuration(result.elapsedMs)}`);
         return true;
       } catch (error) {
         if (error instanceof RegionVerificationMismatch) throw new Error(`STAGING BLOCKED — BACKUP INVALID: ${error.message}`);
@@ -337,14 +337,14 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
     if (verificationMode === 'thorough') {
       options.progress?.stage('Capturing Thorough-mode device-side MD5 baselines for all unchanged regions');
       md5ProtectedSnapshots = await transport.snapshotProtectedRegionsMd5(activeSlot, (snapshot, elapsedMs) => {
-        options.progress?.log(`Protected ${snapshot.name}: MD5 SNAPSHOT @ 0x${snapshot.offset.toString(16)} length ${snapshot.size} (${(elapsedMs / 1000).toFixed(1)}s)`);
+        options.progress?.log(`Protected ${snapshot.name}: MD5 SNAPSHOT @ 0x${snapshot.offset.toString(16)} length ${snapshot.size} (${formatDuration(elapsedMs)})`);
       }, options.signal);
       options.progress?.finish('complete', `${md5ProtectedSnapshots.length} unchanged-region MD5 baselines captured`);
     }
     options.progress?.stage(verificationMode === 'fast' ? 'Capturing protected-region device-side MD5 snapshots' : 'Hashing protected regions with physical SHA-256');
     const protectedCapture = await establishProtectedRegionSnapshot({ mode: verificationMode,
       fastSnapshot: () => transport.snapshotProtectedRegionsMd5(activeSlot, (snapshot, elapsedMs) => {
-        options.progress?.log(`Protected ${snapshot.name}: MD5 SNAPSHOT @ 0x${snapshot.offset.toString(16)} length ${snapshot.size} (${(elapsedMs / 1000).toFixed(1)}s)`);
+        options.progress?.log(`Protected ${snapshot.name}: MD5 SNAPSHOT @ 0x${snapshot.offset.toString(16)} length ${snapshot.size} (${formatDuration(elapsedMs)})`);
       }, options.signal),
       thoroughSnapshot: async () => {
         options.progress?.stage(`Hashing protected partitions and active ${activeSlot} with physical SHA-256`);
@@ -399,7 +399,7 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
         await verifyBackupFreshness();
         if (protectedVerificationMode === 'fast') {
           const result = await transport.verifyProtectedRegionsMd5(md5ProtectedSnapshots!, activeSlot, (snapshot, elapsedMs) => {
-            options.progress?.log(`Rechecked protected ${snapshot.name}: MD5 ${elapsedMs.toFixed(0)} ms`);
+            options.progress?.log(`Rechecked protected ${snapshot.name}: MD5 ${formatDuration(elapsedMs)}`);
           }, options.signal);
           options.progress?.finish(result.valid ? 'complete' : 'failed', result.mismatches.join('; '));
           return result.valid;
@@ -433,14 +433,14 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
         options.progress?.stage(verificationMode === 'fast' ? 'Auditing unchanged regions with ESP32 MD5' : 'Auditing unchanged regions with SHA-256');
         if (protectedVerificationMode === 'fast') {
           const checks = await transport.auditProtectedRegionsMd5(md5ProtectedSnapshots!, activeSlot, (snapshot, elapsedMs) => {
-            options.progress?.log(`MD5 ${snapshot.name} @ 0x${snapshot.offset.toString(16)} length ${snapshot.size}: ${elapsedMs.toFixed(0)} ms`);
+            options.progress?.log(`MD5 ${snapshot.name} @ 0x${snapshot.offset.toString(16)} length ${snapshot.size}: ${formatDuration(elapsedMs)}`);
           }, options.signal);
           options.progress?.finish(checks.every((x) => x.status === 'UNCHANGED') ? 'complete' : 'failed');
           return checks.map((x) => ({ name: x.name, offset: x.offset, length: x.size, algorithm: x.algorithm,
             expectedDigest: x.expectedDigest, actualDigest: x.actualDigest, status: x.status }));
         }
         const md5Checks = md5ProtectedSnapshots ? await transport.auditProtectedRegionsMd5(md5ProtectedSnapshots, activeSlot, (snapshot, elapsedMs) => {
-          options.progress?.log(`MD5 ${snapshot.name} @ 0x${snapshot.offset.toString(16)} length ${snapshot.size}: ${elapsedMs.toFixed(0)} ms`);
+          options.progress?.log(`MD5 ${snapshot.name} @ 0x${snapshot.offset.toString(16)} length ${snapshot.size}: ${formatDuration(elapsedMs)}`);
         }, options.signal) : [];
         const checks: IntegrityAuditEntry[] = md5Checks.map((x) => ({ name: x.name, offset: x.offset, length: x.size, algorithm: x.algorithm,
           expectedDigest: x.expectedDigest, actualDigest: x.actualDigest, status: x.status }));

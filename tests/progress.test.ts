@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { OutputCoordinator, ProgressReporter, formatProgressLine, progressSnapshot } from '../src/progress.js';
+import { OutputCoordinator, ProgressReporter, formatDuration, formatEta, formatProgressLine, progressSnapshot } from '../src/progress.js';
 import { redactOutput } from '../src/redaction.js';
 
 describe('progress accounting and rendering', () => {
+  it('formats actual durations concisely across millisecond, second, minute, and hour boundaries', () => {
+    expect([0, 87, 850, 999, 1000, 5800, 45_000, 59_999, 60_000, 75_000, 383_000, 3_912_000, 3_901_000].map(formatDuration))
+      .toEqual(['0 ms', '87 ms', '850 ms', '999 ms', '1.0s', '5.8s', '45.0s', '59.9s', '1m 0s', '1m 15s', '6m 23s', '1h 5m 12s', '1h 5m 1s']);
+    expect(formatEta(116_000)).toBe('01:56');
+  });
+
   it('calculates speed and ETA only from completed bytes after a meaningful sample', () => {
     const snapshot = progressSnapshot({ stage: 'Reading ota_1', completed: 60, total: 100, state: 'running' }, 0, 5000, 10000, 10);
     expect(snapshot).toMatchObject({ percent: 60, elapsedMs: 10000, idleMs: 5000, speedBytesPerSecond: 10, etaMs: 4000 });
@@ -13,14 +19,24 @@ describe('progress accounting and rendering', () => {
   it('renders status-only stages without invented transfer metrics and gives short operations a stable result', () => {
     const status = progressSnapshot({ stage: 'Connecting to ROM', detail: 'waiting', state: 'running' }, 0, 0, 20_000);
     const rendered = formatProgressLine(status);
-    expect(rendered).toContain('still working; 00:20 elapsed');
+    expect(rendered).toContain('still working; 20.0s');
     expect(rendered).not.toMatch(/speed|ETA|\d+ B \/|%/);
-    expect(formatProgressLine({ ...status, state: 'complete', elapsedMs: 100, idleMs: 100 })).toBe('Connecting to ROM DONE (0.1s)');
+    expect(formatProgressLine({ ...status, state: 'complete', elapsedMs: 87, idleMs: 87 })).toBe('Connecting to ROM DONE (87 ms)');
   });
 
   it('reports a long known-length stall without declaring failure', () => {
     const snapshot = progressSnapshot({ stage: 'Reading ota_1', completed: 50, total: 100, state: 'running' }, 0, 0, 20_000, 10);
-    expect(formatProgressLine(snapshot)).toContain('no byte progress for 00:20; still active');
+    expect(formatProgressLine(snapshot)).toContain('no byte progress for 20.0s; still active');
+  });
+
+  it('replaces running ETA with measured duration only on successful completion', () => {
+    const running = progressSnapshot({ stage: 'Erasing and writing ota_0', completed: 1_000_000, total: 2_000_000, state: 'running' }, 0, 10_000, 10_000, 8601);
+    expect(formatProgressLine(running, true, 200)).toContain('50.0% | 976.6 KiB / 1.9 MiB | 8.4 KiB/s | ETA 01:56');
+    const completed = progressSnapshot({ stage: 'Erasing and writing ota_0', completed: 2_000_000, total: 2_000_000, state: 'complete' }, 0, 10_000, 232_000, 8601);
+    const line = formatProgressLine(completed, true, 200);
+    expect(line).toBe('Erasing and writing ota_0 [████████████████████] 100.0% | 1.9 MiB / 1.9 MiB | 8.4 KiB/s | 3m 52s — COMPLETE');
+    expect(line).not.toContain('ETA');
+    expect(line).not.toContain('00:00');
   });
 
   it('coordinates progress, rapid esptool logs, and resumed progress without line corruption', () => {
@@ -69,7 +85,7 @@ describe('progress accounting and rendering', () => {
     reporter.stage('Hashing firmware', 100);
     reporter.bytes(100, 100);
     reporter.finish('complete');
-    expect(output.join('')).toContain('DONE (0.0s)');
+    expect(output.join('')).toContain('100.0% | 100 B / 100 B | 0 ms — COMPLETE');
     expect(output.join('')).not.toContain('/s');
 
     const slow = new ProgressReporter({ write: (text) => output.push(text), tty: false, now: () => now, intervalMs: 5000 });
@@ -99,7 +115,20 @@ describe('progress accounting and rendering', () => {
     second.bytes(4096, 8192);
     second.finish('failed');
     expect(failed.join('')).toContain('FAILED');
-    expect(failed.join('')).toContain('00:01 elapsed');
+    expect(failed.join('')).toContain('1.8s — FAILED');
+    expect(failed.join('')).not.toContain('COMPLETE');
+    expect(failed.join('')).not.toContain('ETA 00:00');
+
+    const cancelled: string[] = [];
+    const third = new ProgressReporter({ write: (text) => cancelled.push(text), tty: false, now: () => now, intervalMs: 1000 });
+    third.stage('Reading flash', 100);
+    now += 850;
+    third.bytes(50, 100);
+    now += 900;
+    third.finish('cancelled');
+    expect(cancelled.join('')).toMatch(/50\.0% \| 50 B \/ 100 B \| \d+ B\/s \| 1\.8s — CANCELLED/);
+    expect(cancelled.join('')).not.toContain('COMPLETE');
+    expect(cancelled.join('')).not.toContain('ETA');
   });
 
   it('suppresses identical updates while preserving changed byte milestones', () => {
