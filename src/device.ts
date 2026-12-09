@@ -588,8 +588,8 @@ export async function readDeviceSecurity(options: DeviceOptions): Promise<Secure
 }
 
 /** Verifies catalog/image authenticity and compares it with actual read-only device evidence. */
-export async function checkFirmwareSecurity(options: DeviceOptions & { firmwareKey: string; manifestUrl: string }): Promise<FirmwareSecurityCheckResult> {
-  const selected = await loadSelectedFirmware(options.firmwareKey, options.manifestUrl, { progress: (event) => options.progress?.event(event), offline: options.offline, cacheDirectory: options.cacheDirectory });
+export async function checkFirmwareSecurity(options: DeviceOptions & { firmwareKey: string; firmwareVersion?: string; manifestUrl: string }): Promise<FirmwareSecurityCheckResult> {
+  const selected = await loadSelectedFirmware(options.firmwareKey, options.manifestUrl, { progress: (event) => options.progress?.event(event), version: options.firmwareVersion, offline: options.offline, cacheDirectory: options.cacheDirectory });
   const image = verifySecureBootV2Image(selected.verified.data);
   image.secureVersion = selected.descriptor.secureVersion;
   const device = await readDeviceSecurity(options);
@@ -652,10 +652,10 @@ export async function loadSelectedFirmware(firmwareKey: string, manifestUrl: str
     cachePath: selected.cachePath, reused: selected.reused };
 }
 
-export async function checkFirmware(options: DeviceOptions & { firmwareKey: string; manifestUrl: string }): Promise<FirmwareCheckResult> {
+export async function checkFirmware(options: DeviceOptions & { firmwareKey: string; firmwareVersion?: string; manifestUrl: string }): Promise<FirmwareCheckResult> {
   options.progress?.stage('Retrieving and verifying official firmware');
   const selected = await loadSelectedFirmware(options.firmwareKey, options.manifestUrl, {
-    progress: (event) => options.progress?.event(event), offline: options.offline, cacheDirectory: options.cacheDirectory,
+    progress: (event) => options.progress?.event(event), version: options.firmwareVersion, offline: options.offline, cacheDirectory: options.cacheDirectory,
   });
   options.progress?.finish('complete', selected.reused ? 'verified local cache reused' : 'official image verified');
   options.progress?.stage('Inspecting gateway and partition metadata');

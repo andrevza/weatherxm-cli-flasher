@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { backupDiscoveredPartition, backupInactiveOta, checkExitCode, checkFirmware, checkFirmwareSecurity, diagnoseOtaImage, flashDevice, inspectDevice, readDeviceSecurity, serializeFirmwareCheckResult, stageOnlyConfirmationPhrase, StageOnlyOperationError, stageOnlyFirmware, summarizeInspection } from './device.js';
 import { catalogRows, DEFAULT_MANIFEST_URL, fetchCatalog } from './catalog.js';
-import { getOfficialFirmware } from './firmwareStore.js';
+import { getOfficialFirmware, inspectFirmwareFile, listCachedFirmware, loadCachedManifest, loadLatestCachedManifest, retainCatalogManifest } from './firmwareStore.js';
 import { compareBackupToFirmware, compareFirmwareFiles } from './firmwareCompare.js';
 import { OutputCoordinator, ProgressReporter } from './progress.js';
 import { createInterface } from 'node:readline/promises';
@@ -26,7 +26,7 @@ import { renderHelp, resolveHelpTopic } from './help.js';
 
 declare const __BUILD_METADATA__: { packageVersion: string; builtAt: string; sourceSha256: string; gitCommit: string | null; gitTag: string | null; gitDirty: boolean } | undefined;
 
-type Args = { command: string; subcommand?: string; target?: string; firmwareKey?: string; helpTarget?: string; port?: string; baud: number; manifest: string; json: boolean; redact: boolean; verbose: boolean; yes: boolean; recover: boolean; force: boolean; dryRun: boolean; stageOnly: boolean; verifyMode?: VerificationMode; backupManifest?: string; metadataBackupManifest?: string; backupPath?: string; firmwareFile?: string; expectedSha256?: string; firmwareVersion?: string; offline: boolean; cacheDirectory?: string; traceSerial: boolean; monitor: boolean; boot: boolean; timestamp: boolean; level?: MonitorLevel; outputFile?: string; bootLogOutput?: string; raw: boolean; noColor: boolean; bootLogSeconds: number; };
+type Args = { command: string; subcommand?: string; target?: string; firmwareKey?: string; helpTarget?: string; port?: string; baud: number; manifest: string; manifestProvided?: boolean; cached?: boolean; all?: boolean; json: boolean; redact: boolean; verbose: boolean; yes: boolean; recover: boolean; force: boolean; dryRun: boolean; stageOnly: boolean; verifyMode?: VerificationMode; backupManifest?: string; metadataBackupManifest?: string; backupPath?: string; firmwareFile?: string; expectedSha256?: string; firmwareVersion?: string; offline: boolean; cacheDirectory?: string; traceSerial: boolean; monitor: boolean; boot: boolean; timestamp: boolean; level?: MonitorLevel; outputFile?: string; bootLogOutput?: string; raw: boolean; noColor: boolean; bootLogSeconds: number; };
 const applicationName = 'WeatherXM WG1200 Flasher';
 
 type SimpleVersionInfo = { application: string; version: string };
@@ -58,7 +58,8 @@ function operatingSystemLabel(platform: string): string {
 }
 
 function renderVersion(args: string[]): boolean {
-  if (args[0] === 'firmware' && args[1] === 'download' && args[2] && args.includes('--version')) return false;
+  if (args.includes('--version') && args.some((arg, index) => arg === '--version' && args[index + 1] && !args[index + 1].startsWith('-')) &&
+      (args[0] === 'check' || (args[0] === 'security' && args[1] === 'check') || (args[0] === 'firmware' && ['download', 'compare'].includes(args[1] ?? '')))) return false;
   if (!args.includes('--version') && !args.includes('-v')) return false;
   const unsupported = args.filter((arg) => !['--version', '-v', '--verbose', '--json', '--redact'].includes(arg));
   if (unsupported.length) throw new Error(`Version options cannot be combined with commands or other options: ${unsupported.join(' ')}`);
@@ -86,7 +87,9 @@ function parseArgs(argv: string[]): Args {
     else if (arg === '--target') optionTarget = argv[++i];
     else if (arg === '--metadata-backup-manifest') out.metadataBackupManifest = argv[++i];
     else if (arg === '--baud') out.baud = Number(argv[++i]);
-    else if (arg === '--manifest') { out.manifest = argv[++i]; manifestProvided = true; }
+    else if (arg === '--manifest') { out.manifest = argv[++i]; manifestProvided = true; out.manifestProvided = true; }
+    else if (arg === '--cached') out.cached = true;
+    else if (arg === '--all') out.all = true;
     else if (arg === '--json') out.json = true;
     else if (arg === '--redact') out.redact = true;
     else if (arg === '--verbose') out.verbose = true;
@@ -160,15 +163,18 @@ function parseArgs(argv: string[]): Args {
     if (out.command === 'backup' && (!(['inactive', 'active'].includes(out.subcommand ?? '') || (out.subcommand === 'partition' && Boolean(out.target))) || !out.outputFile || out.yes || out.force || out.recover || out.dryRun || out.stageOnly || out.monitor || out.timestamp || out.level || out.raw || out.noColor)) {
       throw new Error('backup requires `backup <active|inactive> --port <path> --output <file>` or `backup partition <name> --port <path> --output <file>`; it never overwrites existing files');
     }
-    if (out.firmwareVersion && !(out.command === 'firmware' && out.subcommand === 'download')) throw new Error('--version <version> is supported only by firmware download');
+    if (out.firmwareVersion && !(out.command === 'firmware' && ['download', 'compare'].includes(out.subcommand ?? '') && !out.firmwareFile) && !(out.command === 'check') && !(out.command === 'security' && out.subcommand === 'check')) throw new Error('--version <version> is supported only for firmware download/compare and device checks');
     if (out.backupPath && !(out.command === 'firmware' && out.subcommand === 'compare')) throw new Error('--backup is supported only by firmware compare');
     if (out.firmwareFile && !(out.command === 'firmware' && out.subcommand === 'compare')) throw new Error('--firmware-file is supported only by firmware compare');
     if (out.firmwareKey && !(out.command === 'firmware' && out.subcommand === 'compare')) throw new Error('--firmware is supported only by firmware compare');
     if (out.expectedSha256 && !(out.command === 'firmware' && out.subcommand === 'compare' && out.firmwareFile)) throw new Error('--expected-sha256 requires firmware compare --firmware-file');
     if (out.offline && !(['firmware', 'flash', 'check'].includes(out.command) || (out.command === 'ota' && out.subcommand === 'activate'))) throw new Error('--offline is supported only by firmware, check, flash, and ota activate commands');
     if (out.cacheDirectory && !(['firmware', 'flash', 'check'].includes(out.command) || (out.command === 'ota' && out.subcommand === 'activate'))) throw new Error('--cache-dir is supported only by firmware, check, flash, and ota activate commands');
-    if (out.command === 'firmware' && !['list', 'download', 'compare'].includes(out.subcommand ?? '')) throw new Error('firmware supports list, download, and compare');
-    if (out.command === 'firmware' && out.subcommand === 'list' && (out.offline || out.cacheDirectory)) throw new Error('firmware list reads the catalog directly and does not accept --offline or --cache-dir');
+    if (out.command === 'firmware' && !['list', 'download', 'compare', 'inspect', 'verify'].includes(out.subcommand ?? '')) throw new Error('firmware supports list, download, compare, inspect, and verify');
+    if (out.command === 'firmware' && ['inspect', 'verify'].includes(out.subcommand ?? '') && (manifestProvided || out.offline || out.cacheDirectory || out.cached || out.all)) throw new Error('local firmware inspect/verify do not accept catalog, cache-selection, or listing options');
+    if (out.command === 'firmware' && out.subcommand === 'compare' && out.firmwareFile && (manifestProvided || out.offline || out.cacheDirectory)) throw new Error('local firmware comparison does not accept catalog or cache options');
+    if ((out.cached || out.all) && !(out.command === 'firmware' && out.subcommand === 'list')) throw new Error('--cached and --all are supported only by firmware list');
+    if (out.cached && out.all) throw new Error('firmware list accepts only one of --cached and --all');
     if (out.command === 'firmware' && out.subcommand === 'download' && !out.target) throw new Error('firmware download requires a firmware family or exact catalog identifier');
     if (out.command === 'firmware' && out.subcommand === 'compare' && (!out.backupPath || (Boolean(out.firmwareKey) === Boolean(out.firmwareFile)))) throw new Error('firmware compare requires --backup and exactly one of --firmware <key> or --firmware-file <path>');
     if (out.outputFile && out.command !== 'backup' && !(out.command === 'ota' && out.subcommand === 'backup') && out.command !== 'monitor' && !out.monitor) throw new Error('--output is supported by backup or monitor');
@@ -468,13 +474,54 @@ async function main() {
     return;
   }
   if (args.command === 'firmware' && args.subcommand === 'list') {
-    const progress = createProgress(args);
-    progress.stage('Retrieving and validating official firmware catalog');
-    const manifest = await fetchCatalog(args.manifest);
-    progress.finish('complete');
-    const rows = catalogRows(manifest);
+    const cache = await listCachedFirmware(args.cacheDirectory);
+    let manifest: Awaited<ReturnType<typeof fetchCatalog>> | null = null;
+    let catalogSource: 'live' | 'cached' | 'unavailable' = 'unavailable';
+    if (!args.cached) {
+      try {
+        if (args.offline) {
+          const saved = args.manifestProvided ? await loadCachedManifest(args.manifest, args.cacheDirectory) : (await loadLatestCachedManifest(args.cacheDirectory))?.manifest;
+          if (!saved) throw new Error('No validated cached firmware catalog is available offline');
+          manifest = saved;
+          catalogSource = 'cached';
+        } else {
+          manifest = await fetchCatalog(args.manifest);
+          await retainCatalogManifest(manifest, args.manifest, args.cacheDirectory);
+          catalogSource = 'live';
+        }
+      } catch (error) {
+        if (!args.all) throw error;
+        const saved = await loadLatestCachedManifest(args.cacheDirectory);
+        if (saved) { manifest = saved.manifest; catalogSource = 'cached'; }
+      }
+    }
+    const published = manifest ? catalogRows(manifest).map((entry) => {
+      const local = cache.find((item) => item.sha256 === entry.sha256);
+      return { ...entry, availability: catalogSource === 'live' ? 'currently-published' : 'last-cached-catalog', cacheStatus: local?.status ?? 'not-cached',
+        cachedCatalogIds: local?.catalogIds ?? [], cachedVersions: local?.versions ?? [], provenance: 'official-manifest-observed-over-https' };
+    }) : [];
+    const cachedRows = cache.map((item) => ({ ...item, availability: catalogSource === 'live'
+      ? (published.some((entry) => entry.sha256 === item.sha256) ? 'currently-published' : 'not-currently-listed')
+      : catalogSource === 'cached' ? (published.some((entry) => entry.sha256 === item.sha256) ? 'in-last-cached-catalog' : 'not-in-last-cached-catalog') : 'not-checked-against-live-catalog',
+      provenance: 'local-cache-metadata-untrusted; image is revalidated on use' }));
+    const rows = args.cached ? cachedRows : args.all ? [...published, ...cachedRows.filter((cached) => !published.some((entry) => entry.sha256 === cached.sha256))] : published;
     if (args.json) process.stdout.write(`${JSON.stringify(rows, null, 2)}\n`);
-    else for (const fw of rows) process.stdout.write(`${fw.key.padEnd(20)} ${fw.label}${fw.experimental ? ' [EXPERIMENTAL]' : ''}  ${fw.downloadable ? `${fw.bytes} bytes  sha256:${fw.sha256}` : 'NOT DOWNLOADABLE: missing manifest URL or integrity metadata'}\n`);
+    else for (const fw of rows) {
+      if ('key' in fw) process.stdout.write(`${fw.key.padEnd(28)} ${fw.label} [${fw.releaseClass}] ${fw.availability}; cache=${fw.cacheStatus}; ${fw.bytes} bytes; sha256:${fw.sha256}\n`);
+      else process.stdout.write(`${fw.catalogIds.join(', ') || '(no catalog id)'} ${fw.versions.join(', ') || 'version unknown'} [${fw.releaseClasses.join('/') || 'unclassified'}; ${fw.status}] ${fw.availability}; ${fw.bytes ?? 'unknown'} bytes; structure=${fw.imageFormatValid ?? 'unknown'}; signature=${fw.signatureValid ?? 'unknown'}; sha256:${fw.sha256}; device signer trust=${fw.deviceSignerTrust}; ${fw.file}\n`);
+    }
+    return;
+  }
+  if (args.command === 'firmware' && ['inspect', 'verify'].includes(args.subcommand ?? '')) {
+    if (!args.target) throw new Error(`firmware ${args.subcommand} requires an image file path`);
+    const report = await inspectFirmwareFile(args.target);
+    const result = { outcome: args.subcommand === 'verify' ? 'FIRMWARE IMAGE VERIFIED' : 'FIRMWARE IMAGE INSPECTED', ...report,
+      integrity: { calculatedSha256: report.sha256, trustedExpectedSha256: null, result: 'calculated-only' },
+      authenticity: report.signatureValid ? 'cryptographic-signature-valid' : report.signatureStatus,
+      deviceSignerTrust: 'NOT CHECKED', installationCompatibility: 'NOT CHECKED', installationAuthorized: false };
+    if (args.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    else process.stdout.write(`${result.outcome}\nFile: ${report.file}\nBytes: ${report.bytes}\nSHA-256: ${report.sha256} (no trusted baseline supplied)\nProject: ${report.descriptor?.projectName ?? 'UNKNOWN'}\nVersion: ${report.descriptor?.version ?? 'UNKNOWN'}\nImage format: ${report.imageFormatValid ? 'VALID' : 'INVALID/UNSUPPORTED'}\nSecure Boot V2 signature: ${report.signatureValid ? 'VALID, signer trust not established' : report.signatureStatus}\nDevice signer trust: NOT CHECKED\nInstallation compatibility: NOT CHECKED\nInstallation authorized: NO\n`);
+    if (args.subcommand === 'verify' && (!report.descriptor || !report.imageFormatValid || !report.imageDigestValid || !report.signatureValid || report.bytes > 4 * 1024 * 1024)) process.exitCode = 1;
     return;
   }
   if (args.command === 'firmware' && args.subcommand === 'download') {
@@ -486,11 +533,12 @@ async function main() {
       const experimental = /(?:experimental|_exp(?:_|$)|\bexp\b)/i.test(`${args.target} ${firmware.entry.label ?? ''}`);
       const result = { outcome: 'FIRMWARE VERIFIED', name: firmware.entry.name, key: args.target, version: firmware.entry.version, experimental,
         expectedSize: firmware.entry.bytes, expectedSha256: firmware.entry.sha256, actualSha256: firmware.verified.sha256,
-        cachePath: firmware.cachePath, reused: firmware.reused, descriptor: firmware.descriptor,
+        cachePath: firmware.cachePath, reused: firmware.reused, selectionSource: firmware.selectionSource,
+        currentCatalogAvailability: firmware.selectionSource === 'live-catalog' ? 'listed' : 'not-established-from-live-catalog', descriptor: firmware.descriptor,
         imageFormatValid: firmware.signature.imageFormatValid, imageDigestValid: firmware.signature.imageDigestValid,
         signatureVerified: firmware.signature.signatureValid, deviceSignerTrust: 'NOT CHECKED — requires read-only evidence from a specific gateway' };
       if (args.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      else process.stdout.write(`FIRMWARE VERIFIED${experimental ? ' [EXPERIMENTAL]' : ''}\n${result.name} ${result.version}${experimental ? ' (experimental)' : ''}\nSize: ${result.expectedSize} bytes\nSHA-256: ${result.actualSha256}\nImage structure: ${result.imageFormatValid ? 'VALID' : 'INVALID'}\nSecure Boot V2 signature: ${result.signatureVerified ? 'VERIFIED OFFLINE' : 'NOT VERIFIED'}\nDevice signer trust: ${result.deviceSignerTrust}\nCache: ${result.cachePath}${result.reused ? ' (reused)' : ' (saved)'}\nDownload verification does not authorize staging or activation.\n`);
+      else process.stdout.write(`FIRMWARE VERIFIED${experimental ? ' [EXPERIMENTAL]' : ''}\n${result.name} ${result.version}${experimental ? ' (experimental)' : ''}\nSelection source: ${firmware.selectionSource}\nSize: ${result.expectedSize} bytes\nSHA-256: ${result.actualSha256}\nImage structure: ${result.imageFormatValid ? 'VALID' : 'INVALID'}\nSecure Boot V2 signature: ${result.signatureVerified ? 'VERIFIED OFFLINE' : 'NOT VERIFIED'}\nDevice signer trust: ${result.deviceSignerTrust}\nCache: ${result.cachePath}${result.reused ? ' (reused)' : ' (saved)'}\nDownload verification does not authorize staging or activation.\n`);
     } catch (error) {
       progress.finish('failed');
       const report = { outcome: 'FIRMWARE DOWNLOAD FAILED', error: error instanceof Error ? error.message : String(error) };
@@ -511,7 +559,7 @@ async function main() {
       }
       else {
         const firmware = await getOfficialFirmware({ key: args.firmwareKey!, manifestUrl: args.manifest,
-          offline: args.offline, cacheDirectory: args.cacheDirectory, progress: (event) => progress.event(event) });
+          version: args.firmwareVersion, offline: args.offline, cacheDirectory: args.cacheDirectory, progress: (event) => progress.event(event) });
         report = await compareBackupToFirmware(args.backupPath!, firmware, (stage) => progress.event({ stage, detail: 'processing image data' }));
       }
       progress.finish('complete');
@@ -535,7 +583,7 @@ async function main() {
     const progress = createProgress(args);
     if (args.subcommand === 'check') {
       const result = await checkFirmwareSecurity({ portPath: args.port, baudRate: args.baud, traceSerial: args.traceSerial, verbose: args.verbose,
-        firmwareKey: args.target!, manifestUrl: args.manifest, progress, offline: args.offline, cacheDirectory: args.cacheDirectory });
+        firmwareKey: args.target!, firmwareVersion: args.firmwareVersion, manifestUrl: args.manifest, progress, offline: args.offline, cacheDirectory: args.cacheDirectory });
       if (args.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
       else process.stdout.write(formatSecurityResult(result.device, result));
     } else {
@@ -551,7 +599,7 @@ async function main() {
     if (!args.port) throw new Error('check requires --port, for example --port /dev/ttyUSB0');
     const progress = createProgress(args);
     const result = await checkFirmware({ portPath: args.port, baudRate: args.baud, firmwareKey: args.subcommand, manifestUrl: args.manifest,
-      traceSerial: args.traceSerial, verbose: args.verbose, progress, offline: args.offline, cacheDirectory: args.cacheDirectory });
+      firmwareVersion: args.firmwareVersion, traceSerial: args.traceSerial, verbose: args.verbose, progress, offline: args.offline, cacheDirectory: args.cacheDirectory });
     progress.close();
     if (args.json) process.stdout.write(serializeFirmwareCheckResult(result));
     else process.stdout.write(formatCheckOutput(result));

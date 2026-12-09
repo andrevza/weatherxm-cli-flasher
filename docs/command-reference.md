@@ -37,8 +37,9 @@ Backup output paths are no-clobber. Application and partition backups do not con
 
 ## Firmware and security
 
-- `firmware list [--manifest <url>] [--json]` lists validated catalog entries.
-- `firmware download <weatherxm|meshtastic> [--version <version>] [--offline] [--cache-dir <path>]` retrieves and verifies a catalog image into the local content-addressed cache.
+- `firmware list [--cached|--all] [--offline] [--manifest <url>] [--json]` lists live catalog entries, retained images, or their deduplicated combination.
+- `firmware download <family|catalog-id> [--version <version>] [--offline] [--cache-dir <path>]` selects a current catalog or retained image by exact ID/version and verifies it into the content-addressed cache.
+- `firmware inspect <file>` and `firmware verify <file>` report local image structure, calculated hash, and Secure Boot V2 evidence without claiming official provenance or device trust.
 - `firmware compare --backup <file> (--firmware <key> | --firmware-file <path>) [--expected-sha256 <hex>]` compares supported signed-image extents offline/locally.
 - `security --port <path>` reads Secure Boot V2 eFuse evidence from ROM registers only. It does not upload a RAM stub or access flash.
 - `security check <weatherxm|meshtastic> --port <path>` verifies a candidate and compares signer evidence to device trust evidence. It does not authorize writes.

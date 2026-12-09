@@ -1,5 +1,18 @@
 # Troubleshooting
 
+## Firmware version is missing from the current catalog
+
+List retained images and select a verified cached version explicitly:
+
+```sh
+wg1200 firmware list --cached --offline
+wg1200 firmware download weatherxm --version 0.8.34 --offline
+wg1200 firmware inspect ./candidate.bin --json
+wg1200 firmware verify ./candidate.bin --json
+```
+
+If multiple distinct cached images share a family and version, select an exact retained catalog ID or inspect the inventory and report the ambiguity. A catalog ID that is absent is never redirected to a newer release. See [firmware management](firmware-management.md). Selection or verification does not authorize writing or activating an image.
+
 All commands below are examples; use the correct serial path for your host. Device inspection can reset the gateway while entering ROM mode. Start with `--json --redact` for shareable diagnostics and review output before sending it anywhere.
 
 ## Serial port cannot open or ROM sync fails

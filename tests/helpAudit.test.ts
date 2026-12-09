@@ -7,11 +7,11 @@ const mainSource = cliSource.slice(cliSource.indexOf('async function main()'));
 const parserSource = cliSource.slice(cliSource.indexOf('function parseArgs('), cliSource.indexOf('let activeProgress'));
 
 function commandBlock(command: string): string {
-  const start = mainSource.indexOf(`if (args.command === '${command}')`);
+  const start = mainSource.indexOf(`if (args.command === '${command}'`);
   if (start < 0) return '';
   const rest = mainSource.slice(start);
-  const next = rest.slice(1).search(/\n  if \(args\.command === /);
-  return next < 0 ? rest : rest.slice(0, next + 1);
+  const following = [...rest.slice(1).matchAll(/\n  if \(args\.command === '([^']+)'/g)].find((match) => match[1] !== command);
+  return following?.index === undefined ? rest : rest.slice(0, following.index + 1);
 }
 
 function subcommandsInBlock(command: string): Set<string> {
@@ -19,7 +19,7 @@ function subcommandsInBlock(command: string): Set<string> {
   const result = new Set<string>();
   for (const match of mainSource.matchAll(new RegExp(`args\\.command === '${command}'[^\\n]*args\\.subcommand === '([a-z-]+)'`, 'g'))) result.add(match[1]);
   for (const match of block.matchAll(new RegExp(`args\\.subcommand\\s*(?:===|!==)\\s*'([a-z-]+)'`, 'g'))) result.add(match[1]);
-  for (const match of block.matchAll(/\[([^\]]+)\]\.includes\(args\.subcommand/g)) {
+  for (const match of block.matchAll(/\[([^\]]+)\]\.includes\(args\.subcommand(?:\s*\?\?\s*'[^']*')?\)/g)) {
     for (const value of match[1].matchAll(/'([a-z-]+)'/g)) result.add(value[1]);
   }
   for (const match of block.matchAll(/args\.subcommand\s+as\s+([^;\n]+)/g)) {
@@ -67,7 +67,7 @@ describe('complete CLI help audit', () => {
   });
 
   it('rejects options with no behavior instead of silently ignoring them', () => {
-    expect(parserSource).toContain('firmware list reads the catalog directly and does not accept --offline or --cache-dir');
+    expect(parserSource).toContain('--cached and --all are supported only by firmware list');
     expect(parserSource).toContain('--manifest is not supported by read-only flash diagnose');
     expect(parserSource).toContain('--manifest is supported only by security check');
     expect(parserSource).toContain('Monitor formatting options require monitor, ota activate, or ota restore');

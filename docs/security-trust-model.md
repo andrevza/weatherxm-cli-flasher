@@ -8,6 +8,8 @@ Catalog downloads are checked against the catalog-provided size and SHA-256. The
 
 The bootloader performs the actual Secure Boot verification on startup. UART log parsing reports only explicit verification lines that were observed; it cannot establish correctness if logs are missing. Different bootloader/app ESP-IDF versions are possible. An unknown anti-rollback setting stays `unknown`; the eFuse security-version value alone does not establish whether that bootloader enforces it.
 
+Catalog membership, cache availability, image integrity, signature validity, device signer trust and installation compatibility are separate facts. The catalog is a discovery source, not the allowlist for inspection. Historical cached images and local files can be selected and cryptographically checked, but local cache metadata is editable and does not prove vendor provenance. `firmware inspect` reports a calculated hash without a trusted baseline; `firmware verify` checks structure/signature. Neither command establishes that a particular gateway trusts the signer or authorizes installation. See [firmware management](firmware-management.md).
+
 `security --port <path>` accesses ROM eFuse read registers only. It does not upload a RAM stub, read flash, write flash, erase flash or program eFuses. Entering ROM mode may reset the gateway. Digest reads are unavailable or unknown when protection, ROM restrictions, zero values, ambiguous key purposes or communication errors prevent reliable evidence. Read diagnostics intentionally exclude raw key-block words.
 
 ## Write controls

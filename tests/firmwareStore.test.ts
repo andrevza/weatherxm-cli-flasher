@@ -2,10 +2,11 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getOfficialFirmware } from '../src/firmwareStore.js';
+import { getOfficialFirmware, inspectFirmwareImage, listCachedFirmware, loadLatestCachedManifest, retainCatalogManifest } from '../src/firmwareStore.js';
 import { resolveCatalogFirmware } from '../src/catalog.js';
 import { WG1200_CONSTANTS } from '../src/upstream/flasher/constants.js';
 import type { FirmwareManifest } from '../src/upstream/flasher/manifest.js';
+import { validateManifest } from '../src/upstream/flasher/manifest.js';
 import { createSignedWeatherXmImage } from './fixtures/secureFirmware.js';
 
 const dirs: string[] = [];
@@ -50,6 +51,11 @@ describe('verified persistent firmware cache', () => {
     expect(() => resolveCatalogFirmware(manifest, 'weatherxm', '0.7.0')).toThrow(/unavailable.*no release was substituted/);
     manifest.firmwares.weatherxm_0_9_4_duplicate = { ...manifest.firmwares.weatherxm_0_9_4_exp };
     expect(() => resolveCatalogFirmware(manifest, 'weatherxm', '0.9.4')).toThrow(/ambiguous/);
+    const genericCatalog = { ...manifest, firmwares: { wxm_stable_default: { ...manifest.firmwares.weatherxm, category: 'weatherxm' } }, defaults: { weatherxm: 'wxm_stable_default' } } as FirmwareManifest;
+    expect(resolveCatalogFirmware(genericCatalog, 'weatherxm').key).toBe('wxm_stable_default');
+    expect(validateManifest(genericCatalog).firmwares.wxm_stable_default.version).toBe('0.8.34');
+    const changedDefault = { ...manifest, defaults: { weatherxm: 'weatherxm_0_9_4_exp' } } as FirmwareManifest;
+    expect(resolveCatalogFirmware(changedDefault, 'weatherxm').key).toBe('weatherxm_0_9_4_exp');
   });
 
   it('downloads exact release, verifies image/hash/signature, promotes atomically and reuses offline', async () => {
@@ -59,7 +65,7 @@ describe('verified persistent firmware cache', () => {
       cacheDirectory: dir, fetcher: mock.fetcher, progress: (event) => progress.push(event) });
     expect(first).toMatchObject({ reused: false, entry: { version: '0.8.34' }, descriptor: { firmwareType: 'weatherxm' }, signature: { signatureValid: true } });
     expect(await readFile(first.cachePath)).toEqual(Buffer.from(data));
-    expect(JSON.parse(await readFile(`${first.cachePath}.json`, 'utf8')).formatVersion).toBe(1);
+    expect(JSON.parse(await readFile(`${first.cachePath}.json`, 'utf8')).formatVersion).toBe(2);
     const before = mock.requests.filter((url) => url.endsWith('/wxm.bin')).length;
     const offline = await getOfficialFirmware({ key: 'weatherxm', manifestUrl: 'https://flash.weatherxm.com/firmware/manifest.json',
       offline: true, cacheDirectory: dir, fetcher: mock.fetcher });
@@ -67,6 +73,46 @@ describe('verified persistent firmware cache', () => {
     expect(mock.requests.filter((url) => url.endsWith('/wxm.bin')).length).toBe(before);
     expect(progress.some((event) => event.stage === 'Downloading firmware' && event.completed === data.length)).toBe(true);
     expect((await readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('keeps verified historical firmware selectable when its catalog and cached manifest disappear', async () => {
+    const dir = await tempDir(); const { data } = createSignedWeatherXmImage(); const mock = fetchMock(data);
+    const retained = await getOfficialFirmware({ key: 'weatherxm', version: '0.8.34', manifestUrl: 'https://flash.weatherxm.com/firmware/manifest.json', cacheDirectory: dir, fetcher: mock.fetcher });
+    for (const name of await readdir(dir)) if (name.startsWith('catalog-')) await rm(join(dir, name), { force: true });
+    const offline = await getOfficialFirmware({ key: 'weatherxm', version: '0.8.34', manifestUrl: 'https://flash.weatherxm.com/firmware/manifest.json', offline: true, cacheDirectory: dir,
+      fetcher: vi.fn(async () => { throw new TypeError('offline'); }) as unknown as typeof fetch });
+    expect(offline.cachePath).toBe(retained.cachePath);
+    expect(offline.reused).toBe(true);
+    expect(await listCachedFirmware(dir)).toMatchObject([{ sha256: createHashHex(data), status: 'verified', versions: ['0.8.34'] }]);
+  });
+
+  it('retains and validates a catalog used by offline inventory listing', async () => {
+    const dir = await tempDir(); const { data } = createSignedWeatherXmImage(); const manifest = manifestFor(data) as FirmwareManifest;
+    const url = 'https://flash.weatherxm.com/firmware/manifest.json';
+    await retainCatalogManifest(manifest, url, dir);
+    expect(await loadLatestCachedManifest(dir)).toMatchObject({ manifestUrl: url, manifest: { firmwares: { weatherxm: { version: '0.8.34' } } } });
+  });
+
+  it('retains multiple catalog IDs for identical content and reports corrupt metadata without hiding the image', async () => {
+    const dir = await tempDir(); const { data } = createSignedWeatherXmImage(); const manifest = manifestFor(data) as FirmwareManifest;
+    manifest.firmwares.weatherxm_alias = { ...manifest.firmwares.weatherxm, label: 'WeatherXM alias', file: 'alias.bin' };
+    const fetcher = vi.fn(async (input: string | URL | Request) => String(input).endsWith('/manifest.json')
+      ? new Response(JSON.stringify(manifest), { status: 200 }) : new Response(Buffer.from(data), { status: 200 } as ResponseInit)) as unknown as typeof fetch;
+    const url = 'https://flash.weatherxm.com/firmware/manifest.json';
+    const first = await getOfficialFirmware({ key: 'weatherxm', manifestUrl: url, cacheDirectory: dir, fetcher });
+    await getOfficialFirmware({ key: 'weatherxm_alias', manifestUrl: url, cacheDirectory: dir, fetcher });
+    const metadataPath = `${first.cachePath}.json`;
+    expect(JSON.parse(await readFile(metadataPath, 'utf8')).associations.map((item: { catalogId: string }) => item.catalogId)).toEqual(['weatherxm', 'weatherxm_alias']);
+    await writeFile(metadataPath, '{broken');
+    expect(await listCachedFirmware(dir)).toMatchObject([{ status: 'metadata-invalid', sha256: createHashHex(data) }]);
+  });
+
+  it('inspects a local signed image without asserting catalog provenance', () => {
+    const { data } = createSignedWeatherXmImage();
+    expect(inspectFirmwareImage(data)).toMatchObject({ bytes: data.length, imageFormatValid: true, imageDigestValid: true,
+      signatureValid: true, signatureStatus: 'valid', provenance: 'local-unverified', descriptor: { firmwareType: 'weatherxm' } });
+    const corrupt = Uint8Array.from(data); corrupt[0] = 0;
+    expect(inspectFirmwareImage(corrupt)).toMatchObject({ signatureValid: false, provenance: 'local-unverified' });
   });
 
   it('does not substitute releases and rejects truncated, wrong-hash and corrupt cache data', async () => {

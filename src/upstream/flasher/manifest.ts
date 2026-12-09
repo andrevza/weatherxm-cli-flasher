@@ -20,11 +20,10 @@ export interface FirmwareManifest {
   chip: string;
   flash_bytes: number;
   app_partition_bytes: number;
-  firmwares: {
-    weatherxm: FirmwareEntry;
-    meshtastic: FirmwareEntry;
-    [key: string]: FirmwareEntry;
-  };
+  /** Catalog IDs are vendor-controlled and may change; family aliases are optional. */
+  firmwares: Record<string, FirmwareEntry>;
+  defaults?: Record<string, string>;
+  default_firmware?: Record<string, string>;
 }
 
 export interface VerifiedFirmware {
@@ -63,16 +62,26 @@ export function validateManifest(manifest: any): FirmwareManifest {
     );
   }
 
-  if (!manifest.firmwares || typeof manifest.firmwares !== 'object') {
+  if (!manifest.firmwares || typeof manifest.firmwares !== 'object' || Array.isArray(manifest.firmwares) || Object.keys(manifest.firmwares).length === 0) {
     throw new Error('Manifest does not contain any firmware definitions');
   }
 
-  const { weatherxm, meshtastic } = manifest.firmwares;
-  if (!weatherxm || !meshtastic) {
-    throw new Error("Manifest must include both 'weatherxm' and 'meshtastic' firmwares");
+  for (const defaultsKey of ['defaults', 'default_firmware'] as const) {
+    const defaults = manifest[defaultsKey];
+    if (defaults === undefined) continue;
+    if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) throw new Error(`Manifest ${defaultsKey} must map firmware families to catalog IDs`);
+    for (const [family, id] of Object.entries(defaults)) {
+      if (!family || typeof id !== 'string' || !id || !manifest.firmwares[id]) throw new Error(`Manifest ${defaultsKey} contains an invalid default for '${family}'`);
+      const entry = manifest.firmwares[id] as FirmwareEntry;
+      const entryFamily = entry.category ?? (/meshtastic/i.test(entry.name ?? '') ? 'meshtastic' : /weatherxm/i.test(entry.name ?? '') ? 'weatherxm' : '');
+      if (entryFamily !== family) throw new Error(`Manifest default '${id}' does not belong to family '${family}'`);
+    }
   }
 
   for (const [key, fw] of Object.entries(manifest.firmwares as Record<string, FirmwareEntry>)) {
+    if (!fw || typeof fw !== 'object' || typeof fw.name !== 'string' || !fw.name.trim() || typeof fw.version !== 'string' || !fw.version.trim()) {
+      throw new Error(`Firmware '${key}' is missing a valid name or version`);
+    }
     if (!fw.file || typeof fw.file !== 'string') {
       throw new Error(`Firmware '${key}' missing valid file path`);
     }

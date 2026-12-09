@@ -150,6 +150,17 @@ wg1200 check weatherxm --port /dev/ttyUSB0 --json
 # List firmware releases from the official catalog
 wg1200 firmware list
 
+# Browse retained images offline or combine the live catalog and cache
+wg1200 firmware list --cached --offline
+wg1200 firmware list --all
+
+# Select a published or retained version exactly
+wg1200 firmware download weatherxm --version 0.8.34 --offline
+
+# Inspect and verify a local image without importing it
+wg1200 firmware inspect ./candidate.bin --json
+wg1200 firmware verify ./candidate.bin --json
+
 # Compare a backup offline with the verified official firmware cache
 wg1200 firmware compare --backup ./ota0-backup.bin --firmware weatherxm --offline --json
 
@@ -219,7 +230,7 @@ Security JSON `keyBlocks[]` includes `readDiagnostic` for digest-purpose blocks.
 
 Security JSON now also reports `flashEncryption` (`cryptCount`, odd-parity `enabled`, `disableManualEncryption`, and evidence `status`) plus `downloadMode.disableUsbOtgDownload`. These are read-only eFuse observations; unavailable data is `null`, and unknown flash-encryption or ROM write conditions fail closed. They do not override the global `BLOCKED` installation policy.
 
-`firmware download weatherxm [--version 0.8.34]` retrieves an exact official catalog release, streams it to a temporary file, checks size and SHA-256, validates the ESP32-S3 descriptor and Secure Boot V2 signature, then stores the complete verified image by digest under `~/.cache/weatherxm-flash/firmware/`. Valid entries are rechecked before reuse; `--offline` requires a cached, verified catalog and image. Cache files include official-manifest provenance. A valid image signature is not the same as signer trust for a particular gateway; that requires read-only device security evidence.
+Firmware selection and persistent-cache behavior are documented in [Firmware discovery, cache, and verification](docs/firmware-management.md). The catalog is a discovery source; retained verified images and explicit local files remain inspectable after catalog changes. A valid image signature does not establish official provenance, trust by a specific gateway, compatibility, or permission to install. `firmware download`, `firmware inspect`, and `firmware verify` never authorize staging or activation.
 
 `backup active --port <path> --output <file>` and `backup inactive --port <path> --output <file>` write the selected full 4 MiB OTA application partition and create `<file>.manifest.json`. They use the validated live OTA selection, never overwrite an existing output, and independently hash a second physical read of the partition. Active backup selects the validated active slot; inactive backup selects the validated inactive slot. The manifest records descriptor and supported signature-boundary evidence, readback status, and build provenance. Backups do not include NVS or credentials and do not prove restorability.
 
