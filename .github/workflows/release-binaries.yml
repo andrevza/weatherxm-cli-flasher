@@ -23,7 +23,7 @@ jobs:
             target: linux-x64
             file: weatherxm-flash-linux-x64
             node_version: 26.13.0
-          - runner: macos-14
+          - runner: macos-15
             target: darwin-arm64
             file: weatherxm-flash-macos-arm64
             node_version: 26.13.0
