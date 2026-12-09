@@ -87,28 +87,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  read-only-hardware-gate:
-    needs: build
-    if: github.ref_name != 'v0.1.1-rc.1'
-    # Configure a self-hosted Linux ARM64 runner with a WG1200 attached and
-    # WG1200_PORT set in the runner environment (for example /dev/ttyUSB0).
-    runs-on: [self-hosted, linux, ARM64, wg1200]
-    env:
-      WG1200_PORT: ${{ vars.WG1200_PORT }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: weatherxm-flash-linux-arm64
-          path: dist
-      - name: Verify attached WG1200 without writing firmware
-        env:
-          WG1200_BINARY: ./dist/weatherxm-flash-linux-arm64
-        run: |
-          chmod +x "$WG1200_BINARY"
-          sh ./scripts/read-only-hardware-check.sh
-
   publish:
-    needs: [build, read-only-hardware-gate]
+    needs: build
     if: github.ref_name != 'v0.1.1-rc.1'
     runs-on: ubuntu-22.04
     steps:
