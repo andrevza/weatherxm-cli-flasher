@@ -178,7 +178,7 @@ jobs:
           build_image app-build weatherxm-wg1200:alpine-arm64-app-build
           docker run --rm --entrypoint node weatherxm-wg1200:alpine-arm64-app-build scripts/serialport-pty-smoke.mjs
           build_image clean-runtime-test weatherxm-wg1200:alpine-arm64-musl
-          mkdir -p release/weatherxm-wg1200-${RELEASE_TAG}-alpine-arm64-musl
+          mkdir -p "release/weatherxm-wg1200-${RELEASE_TAG}-alpine-arm64-musl"
           container_id=$(docker create weatherxm-wg1200:alpine-arm64-musl)
           docker cp "$container_id:/usr/local/bin/weatherxm-flash-linux-arm64-musl-v0.1.1" \
             "release/weatherxm-wg1200-${RELEASE_TAG}-alpine-arm64-musl/"

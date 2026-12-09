@@ -14,7 +14,7 @@ let writes = 0;
 progress.stage('Preparing transaction', 100);
 let ticks = 0;
 const activity = setInterval(() => progress.status(`background progress ${++ticks}`), 25);
-setTimeout(() => writeFileSync(statePath, writes === 0 ? 'still-waiting\n' : 'accepted-early\n'), 250);
+writeFileSync(statePath, 'still-waiting\n');
 
 try {
   const accepted = await confirmWithSuspendedProgress({ phrase: expected, progress,
@@ -32,6 +32,7 @@ try {
     onMismatch: (attempt, maximum) => progress.log(`Confirmation mismatch (${attempt}/${maximum}); no write has started.`),
   });
   if (accepted) {
+    writeFileSync(statePath, 'accepted\n');
     progress.stage('Revalidating metadata after confirmation');
     writes++;
     process.stdout.write('WRITER_STARTED\n');

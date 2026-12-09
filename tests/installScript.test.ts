@@ -127,7 +127,8 @@ describe('wg1200 installer', () => {
 
   it.skipIf(!standalone)('installs the actual standalone executable and verifies its version, help, and release metadata', () => {
     const os = process.platform === 'darwin' ? 'Darwin' : process.platform === 'linux' ? 'Linux' : 'Unsupported';
-    const arch = process.arch;
+    // Node calls the x64 architecture "x64"; uname -m reports "x86_64".
+    const arch = process.platform === 'linux' && process.arch === 'x64' ? 'x86_64' : process.arch;
     const test = setup(os, arch, standalone);
     const result = install(test.env);
     expect(result.status).toBe(0);

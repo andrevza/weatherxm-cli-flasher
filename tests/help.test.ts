@@ -31,6 +31,8 @@ const topics: Array<{ args: string[]; title: string }> = [
   { args: ['flash', 'weatherxm', '--help'], title: 'STAGE WEATHERXM FIRMWARE' },
   { args: ['flash', 'diagnose', '-h'], title: 'DIAGNOSE OTA IMAGE' },
 ];
+const documentedExamples = Object.entries(documentedHelpPages()).flatMap(([topic, page]) =>
+  (page.examples ?? []).map((example) => ({ topic, example, title: page.title })));
 
 function source(args: string[]) {
   return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { cwd: process.cwd(), encoding: 'utf8', timeout: 8_000,
@@ -123,33 +125,25 @@ describe('structured CLI help', () => {
     }
   });
 
-  it('keeps every documented example on its actual help route without opening hardware or using the network', () => {
-    for (const [topic, page] of Object.entries(documentedHelpPages())) {
-      for (const example of page.examples ?? []) {
-        const words = example.trim().split(/\s+/);
-        expect(words.shift()).toBe('wg1200');
-        const result = source([...words, '--help']);
-        expect(result.error, `${topic}: ${example}\n${result.stderr}`).toBeUndefined();
-        expect(result.status, `${topic}: ${example}\n${result.stdout}`).toBe(0);
-        expect(result.stdout).toContain(page.title);
-        expect(result.stderr).toBe('');
-      }
-    }
+  it.each(documentedExamples)('routes source help for documented $topic example: $example', ({ topic, example, title }) => {
+    const words = example.trim().split(/\s+/);
+    expect(words.shift(), `${topic}: ${example}`).toBe('wg1200');
+    const result = source([...words, '--help']);
+    expect(result.error, `${topic}: ${example}\n${result.stderr}`).toBeUndefined();
+    expect(result.status, `${topic}: ${example}\n${result.stdout}`).toBe(0);
+    expect(result.stdout).toContain(title);
+    expect(result.stderr).toBe('');
   });
 
-  it.skipIf(!process.env.WG1200_STANDALONE_BINARY)('keeps every documented example on its actual standalone help route', () => {
-    for (const [topic, page] of Object.entries(documentedHelpPages())) {
-      for (const example of page.examples ?? []) {
-        const words = example.trim().split(/\s+/);
-        expect(words.shift()).toBe('wg1200');
-        const result = standalone([...words, '--help']);
-        if (!result) throw new Error('standalone example audit requires WG1200_STANDALONE_BINARY');
-        expect(result.error, `${topic}: ${example}\n${result.stderr}`).toBeUndefined();
-        expect(result.status, `${topic}: ${example}\n${result.stdout}`).toBe(0);
-        expect(result.stdout).toContain(page.title);
-        expect(result.stderr).toBe('');
-      }
-    }
+  it.skipIf(!process.env.WG1200_STANDALONE_BINARY).each(documentedExamples)('routes standalone help for documented $topic example: $example', ({ topic, example, title }) => {
+    const words = example.trim().split(/\s+/);
+    expect(words.shift(), `${topic}: ${example}`).toBe('wg1200');
+    const result = standalone([...words, '--help']);
+    if (!result) throw new Error('standalone example audit requires WG1200_STANDALONE_BINARY');
+    expect(result.error, `${topic}: ${example}\n${result.stderr}`).toBeUndefined();
+    expect(result.status, `${topic}: ${example}\n${result.stdout}`).toBe(0);
+    expect(result.stdout).toContain(title);
+    expect(result.stderr).toBe('');
   });
 
   it.skipIf(process.platform !== 'linux')('uses color only in a TTY and wraps long help at 80 columns', () => {
