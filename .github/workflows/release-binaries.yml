@@ -38,6 +38,14 @@ jobs:
           # Linux ARM64 stays on the last release before the SEA page-alignment
           # regression. Other targets use the current patched release.
           node-version: ${{ matrix.node_version }}
+      - name: Verify release tag matches package version
+        run: |
+          expected="${GITHUB_REF_NAME#v}"
+          actual=$(node -p "require('./package.json').version")
+          test "$actual" = "$expected" || {
+            echo "Release tag $GITHUB_REF_NAME does not match package version $actual" >&2
+            exit 1
+          }
       - run: npm ci
       - name: Capture pristine Node ELF layout
         if: matrix.target == 'linux-arm64'
@@ -116,13 +124,15 @@ jobs:
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
-            Independent WeatherXM WG1200 CLI release. This project is not an official WeatherXM product or endorsement.
+            WeatherXM WG1200 CLI v0.1.1 is an independent community utility, not an official WeatherXM product or endorsement.
 
-            **Maintainer-reported physical evidence:** the v0.1.0-rc.1 Linux ARM64 binary passed read-only startup, OTA metadata/CRC inspection, Secure Boot V2 boot, application startup, networking, MQTT, station reception, redacted/timestamped monitoring, and monitor cancellation on a Raspberry Pi 5 / WG1200. It did not write OTA metadata. Earlier development builds reportedly completed `ota_1 → ota_0 → ota_1`; that cycle was not performed by the RC or this final executable. See `docs/hardware-validation.md` for attribution and scope.
+            **Firmware management:** select exact firmware inventory IDs/versions, revalidate verified historical cache entries, inspect signed local images, and stage verified WeatherXM firmware versions into a freshly identified inactive OTA slot. Staging requires backup, device-specific Secure Boot trust, preserved-region checks, and exact interactive confirmation. The generic installer remains blocked.
 
-            **Safety and recovery:** the generic `flash <firmware>` installer remains blocked; a narrowly scoped WeatherXM stage-only application write is enabled with backup and confirmation safeguards. OTA activation and emergency restore write one 4 KiB metadata sector under explicit confirmation. Automatic rollback is not established. Emergency `ota restore` has automated tests but no physical recovery test. The stable v0.1.0 binary itself was not physically run.
+            **OTA activation:** target and recovery images are authenticated independently. Activation requires an exact current device-bound metadata backup and changes one 4 KiB OTA metadata sector; it does not reflash an application. Fast is the default; Thorough adds full physical image readback and SHA-256 checks.
 
-            This job creates a draft. Review the documentation and provenance before publishing it.
+            **Maintainer-reported hardware evidence:** a development CLI was reported to upgrade one WG1200 from 0.8.34-g86b609b to 0.9.4-g68681d6, with Secure Boot, app startup, Wi-Fi, station reception, and local REST API checks. This does not establish that the v0.1.1 release executable was run on that gateway. The preserved recovery image was not independently boot-tested. Automatic rollback and power-loss recovery are not guaranteed. See https://github.com/andrevza/weatherxm-cli-flasher/blob/v0.1.1/docs/hardware-validation.md.
+
+            See https://github.com/andrevza/weatherxm-cli-flasher/blob/v0.1.1/docs/release-v0.1.1.md and review the embedded build provenance and SHA256SUMS before using the executable.
           files: |
             release/weatherxm-flash-*
             release/SHA256SUMS

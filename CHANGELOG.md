@@ -1,25 +1,55 @@
 # Changelog
 
-## v0.1.1 (pre-release candidate) — 2026-11-18
+## v0.1.1 — 2026-12-09
 
-Adds a separately named Linux ARM64 executable for Alpine Linux and other
-musl-based environments. The existing glibc executable and v0.1.0 release
-remain unchanged.
+This is the next patch after the published v0.1.0 release. The
+`v0.1.1-rc.1` tag remains a historical Alpine ARM64 musl prerelease.
 
-- Builds Node.js 26.8.2 from checksum-verified source on Alpine ARM64 and embeds
-  the SerialPort native addon with its C++ runtime statically linked.
-- Tests the standalone executable in a clean Alpine 3.24.3 runtime with no
-  additional packages, and exercises serial open/read/write/close using a PTY.
-- Includes a narrowly scoped musl SerialPort enumeration fallback for systems
-  without `udevadm`.
-- Fixes monitor redaction across chunked public-key output interleaved with
-  diagnostics.
-- No physical gateway or Raspberry Pi validation is claimed. The container
-  checks ran in an ARM64 Docker Desktop VM on Apple Silicon.
+### Firmware management and staging
 
-See [`docs/alpine-home-assistant-install.md`](docs/alpine-home-assistant-install.md)
-for Alpine/Home Assistant installation instructions and [`docs/release-v0.1.1.md`](docs/release-v0.1.1.md)
-for build evidence and limitations.
+- Resolve firmware by exact catalog ID, family/version, verified retained
+  history, or an explicitly selected local image. Cache images by SHA-256 and
+  recheck expected size, digest, structure and Secure Boot V2 signature when
+  used.
+- Generalize the guarded WeatherXM stage-only flow beyond the former 0.8.34
+  default. It selects a verified inventory version or signed local image,
+  freshly identifies the inactive OTA partition, preserves the active app and
+  protected regions, and verifies the staged image with device-side MD5. The
+  ordinary generic installer remains hard-blocked.
+- Keep OTA activation separate from staging. Independently authenticate target
+  and recovery images; verify a device-bound metadata backup against the exact
+  current `otadata`; and update one 4 KiB metadata sector transactionally.
+  Fast remains the default. Thorough adds full physical image reads and
+  SHA-256 verification.
+
+### Diagnostics and safety
+
+- Recognize WeatherXM's TB MQTT `Connection SUCCESS` only in its explicit
+  MQTT-client/pre-connect context, preserving `NOT_OBSERVED` for unrelated or
+  context-free success messages.
+- Apply redaction to captured boot evidence before it is placed in JSON reports
+  and keep live and saved captures consistent for identity dumps, coordinates
+  and radio payload rows.
+- Retain concise measured elapsed durations for completed operations and
+  clarify the distinction between signature validity, device signer trust,
+  boot verification and application health.
+- Document Fast/Thorough guarantees, metadata-backup reuse, actual slot
+  selection, and the limits of rollback and emergency recovery.
+
+### Maintainer-reported physical validation
+
+- A WG1200 was reported upgraded from `0.8.34-g86b609b` to
+  `0.9.4-g68681d6`. Staging, Secure Boot V2/signing-key checks, activation,
+  bootloader signature verification, loaded partition, application startup,
+  Wi-Fi, station reception and local REST API operation were reported
+  successful. The 0.8.34 image was preserved in the other OTA slot.
+- This report is attributed in [`docs/hardware-validation.md`](docs/hardware-validation.md).
+  It describes maintainer-supplied evidence from a development CLI, not a
+  hardware run of the v0.1.1 release artifact. Automatic rollback and
+  independent boot of the preserved recovery image were not verified.
+
+See [`docs/release-v0.1.1.md`](docs/release-v0.1.1.md) for release scope,
+artifacts and validation limits.
 
 ## v0.1.0 — 2026-11-07
 
@@ -38,8 +68,8 @@ official WeatherXM release or endorsement.
 - Keeps generic firmware installation hard-blocked and preserves the narrow
   stage-only app write and explicit one-sector OTA metadata transactions.
 
-See [`docs/release-v0.1.0.md`](docs/release-v0.1.0.md) for the final evidence,
-build provenance, validation, and known limits.
+See [`docs/release-v0.1.0.md`](docs/release-v0.1.0.md) for the historical
+release evidence and limits.
 
 ## v0.1.0-rc.1 — 2026-11-07
 

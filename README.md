@@ -2,11 +2,11 @@
 
 Independent command-line utility for inspecting, verifying and installing compatible firmware on WeatherXM WG1200 gateways without a browser. It is not an official WeatherXM utility.
 
-Package version: **v0.1.1**. The stable glibc release remains **v0.1.0**; v0.1.1 adds a separately named Alpine ARM64 musl executable. No final Git tag or public release is created by this work.
+Package version: **v0.1.1**, the next stable patch after the published **v0.1.0** release. The repository also retains the historical `v0.1.1-rc.1` Alpine ARM64 musl prerelease tag. The v0.1.1 stable release workflow builds macOS ARM64, Linux ARM64 glibc, and Linux x64 glibc executables; the Alpine musl artifact is separate.
 
 ## Status
 
-The v0.1.0 stable CLI includes `info`, `verify`, `status`, `check`, `monitor`, `ota`, `backup`, `firmware`, `security`, and `flash` command groups. Standard device inspection enters the ESP32-S3 ROM loader, runs a RAM stub, and resets the gateway on cleanup; `security` stays in ROM and reads eFuse registers without uploading a stub or accessing flash. The ordinary `flash <firmware>` install path is hard-blocked. The separate `flash weatherxm --stage-only` path accepts an exact version from the verified firmware inventory or a signed local WeatherXM image, then freshly identifies and targets only the inactive OTA slot. It requires a fresh verified backup and interactive confirmation and never changes OTA metadata. `ota activate` and `ota restore` remain separate metadata-writing operations. See [the hardware validation ledger](docs/hardware-validation.md), [command reference](docs/command-reference.md), and [backup/recovery guide](docs/backup-recovery.md).
+The v0.1.1 CLI includes `info`, `verify`, `status`, `check`, `monitor`, `ota`, `backup`, `firmware`, `security`, and `flash` command groups. Standard device inspection enters the ESP32-S3 ROM loader, runs a RAM stub, and resets the gateway on cleanup; `security` stays in ROM and reads eFuse registers without uploading a stub or accessing flash. The ordinary `flash <firmware>` install path is hard-blocked. The separate `flash weatherxm --stage-only` path accepts an exact version from the verified firmware inventory or a signed local WeatherXM image, then freshly identifies and targets only the inactive OTA slot. It requires a fresh verified backup and interactive confirmation and never changes OTA metadata. `ota activate` and `ota restore` remain separate metadata-writing operations. See [the hardware validation ledger](docs/hardware-validation.md), [command reference](docs/command-reference.md), and [backup/recovery guide](docs/backup-recovery.md).
 
 `ota status` defaults to `--verify-mode fast`: it validates OTA metadata and reports application identity from 4 KiB descriptor headers without reading complete 4 MiB app partitions. Fast mode does not verify full-image SHA-256 or signatures; it reports those checks as unavailable. Use `ota status --verify-mode thorough` to read both full app partitions, calculate SHA-256, inspect image boundaries and verify Secure Boot V2 signatures where signed-image evidence is present. Both modes report signature validity separately from signer trust, and neither infers anti-rollback settings or the application currently running. The JSON report includes `verificationMode`, overall `assurance`, and per-slot `imageVerification` fields; calculated hashes do not imply a match against a trusted baseline. With `--json`, the final document stays on stdout while the shared progress display remains on stderr; when stderr is a TTY it updates in place even if stdout is JSON.
 
@@ -16,7 +16,7 @@ The official reference repository and exact behavior reviewed are documented in 
 
 ## Hardware validation
 
-The hardware ledger contains maintainer-supplied records for read-only inspection, normal boot monitoring, staging, RC read-only acceptance, and earlier development-build OTA slot switching. These records are attributed to the maintainer and distinguished by artifact; Codex did not access physical hardware for the v0.1.0 finalization. The stable executable was built and tested locally but has not itself been run on a gateway. See [the hardware validation record](docs/hardware-validation.md) and [stable release notes](docs/release-v0.1.0.md).
+The hardware ledger contains maintainer-supplied records for read-only inspection, normal boot monitoring, staging, OTA activation, and a reported 0.8.34-to-0.9.4 physical upgrade. The 0.9.4 upgrade used a development CLI; the report does not establish that the v0.1.1 release executable was run on hardware. The preserved 0.8.34 recovery image was not independently boot-tested after that upgrade, and automatic rollback remains unverified. See [the hardware validation record](docs/hardware-validation.md) and [v0.1.1 release notes](docs/release-v0.1.1.md).
 
 Contributor workflow and safety requirements are in [AGENTS.md](AGENTS.md). Command examples and sample dual-slot output are in [EXAMPLE.md](EXAMPLE.md).
 
@@ -28,10 +28,10 @@ The release workflow builds a self-contained executable with the Node.js runtime
 
 | Release artifact | OS and architecture | Minimum validated OS baseline | Status in this project |
 | --- | --- | --- | --- |
-| `weatherxm-flash-macos-arm64` | macOS ARM64 (Apple Silicon) | macOS 14 build runner | Build target; physical hardware validation is not claimed in this validation record. |
-| `weatherxm-flash-linux-arm64` | Linux ARM64 with glibc (Debian/Ubuntu) | Ubuntu 22.04 build runner | Requires the host C/C++ runtime and `libatomic1`; existing artifact is unchanged. |
-| `weatherxm-flash-linux-arm64-musl-v0.1.1` | Linux ARM64 with musl (Alpine/Home Assistant SSH add-on) | Alpine 3.24.3, musl 1.2.6 | Separate self-contained executable; see [Alpine/Home Assistant installation](docs/alpine-home-assistant-install.md). |
-| `weatherxm-flash-linux-x64` | Linux x64 | Ubuntu 22.04 build runner | Build and release-workflow smoke-test target; no physical-device validation is recorded here. |
+| `weatherxm-flash-macos-arm64` | macOS ARM64 (Apple Silicon) | macOS 14 build runner | Stable release workflow target; must be built and runtime-tested on macOS. |
+| `weatherxm-flash-linux-arm64` | Linux ARM64 with glibc (Debian/Ubuntu) | Ubuntu 22.04 build runner | Stable release workflow target; requires the host C/C++ runtime and `libatomic1`; ELF is checked for 16 KiB page compatibility. |
+| `weatherxm-flash-linux-x64` | Linux x64 | Ubuntu 22.04 build runner | Stable release workflow target. |
+| `weatherxm-flash-linux-arm64-musl-v0.1.1` | Linux ARM64 with musl (Alpine/Home Assistant SSH add-on) | Alpine 3.24.3, musl 1.2.6 | Historical `v0.1.1-rc.1` prerelease artifact; see [Alpine/Home Assistant installation](docs/alpine-home-assistant-install.md). |
 
 The Linux ARM64 glibc executable is for Debian/Ubuntu systems. The musl executable is for Alpine and does not use glibc or require separately installed `libatomic` or `libstdc++`. Choose the right file with `uname -m`, `cat /etc/os-release`, and `ldd --version`; Alpine reports musl. The musl build was tested in an ARM64 Alpine 3.24.3 Docker Desktop VM on Apple Silicon. This is container runtime testing, not physical Raspberry Pi or gateway validation. The SSH add-on is containerized, so it must expose the serial device and grant the add-on process permission to open it.
 
@@ -41,9 +41,9 @@ On macOS, serial adapters commonly appear as `/dev/cu.*` and `/dev/tty.*`; use t
 
 ### Manual installation
 
-Download the matching executable and `SHA256SUMS` from the same trusted GitHub release. This repository does not currently configure a public owner/repository URL, so replace `<OWNER>/<REPOSITORY>` and `<TAG>` with the actual release location; do not guess the URL. Verify the checksum in the directory containing the downloaded files:
+Download the matching executable and `SHA256SUMS` from the same trusted GitHub release. The v0.1.1 release uses the artifact names in the stable workflow matrix and the exact tag `v0.1.1`. Verify the checksum in the directory containing the downloaded files:
 
-For the locally assembled v0.1.0 Linux ARM64 archive, see [the release installation guide](docs/release-installation-linux-arm64.md). This checkout does not publish or host the release archive.
+For the Raspberry Pi 5 install and verify commands for the v0.1.1 Linux ARM64 artifact, see [the release installation guide](docs/release-installation-linux-arm64.md).
 
 ```sh
 # macOS ARM64 (verifies the one artifact you downloaded)
@@ -81,11 +81,11 @@ The macOS executable is ad-hoc signed, not Developer ID signed or notarized. Do 
 
 ### Optional installation script
 
-[`scripts/install-wg1200.sh`](scripts/install-wg1200.sh) detects the OS/architecture, downloads the matching release artifact over HTTPS, checks its entry in `SHA256SUMS`, and only then installs it as `wg1200`. It requires `curl` and `shasum` or `sha256sum` on the target, but no Node.js/npm/Bun. The script requires explicit `WG1200_GITHUB_REPOSITORY` and `WG1200_RELEASE_TAG` values because this checkout has no configured public release URL; it has no default repository. It refuses to overwrite an existing install. Set `WG1200_INSTALL_DIR` to choose another directory.
+[`scripts/install-wg1200.sh`](scripts/install-wg1200.sh) detects the OS/architecture, downloads the matching release artifact over HTTPS, checks its entry in `SHA256SUMS`, and only then installs it as `wg1200`. It requires `curl` and `shasum` or `sha256sum` on the target, but no Node.js/npm/Bun. Set `WG1200_GITHUB_REPOSITORY` and `WG1200_RELEASE_TAG` explicitly as shown below; the script has no default repository or release tag. It refuses to overwrite an existing install. Set `WG1200_INSTALL_DIR` to choose another directory.
 
 ```sh
-sudo env WG1200_GITHUB_REPOSITORY='<OWNER>/<REPOSITORY>' \
-  WG1200_RELEASE_TAG='<TAG>' WG1200_INSTALL_DIR='/usr/local/bin' \
+sudo env WG1200_GITHUB_REPOSITORY='andrevza/weatherxm-cli-flasher' \
+  WG1200_RELEASE_TAG='v0.1.1' WG1200_INSTALL_DIR='/usr/local/bin' \
   sh ./scripts/install-wg1200.sh
 ```
 
@@ -94,8 +94,8 @@ Manual installation remains available for users who do not want to run the scrip
 For a per-user install, choose a directory on your `PATH` and run the script without `sudo`:
 
 ```sh
-WG1200_GITHUB_REPOSITORY='<OWNER>/<REPOSITORY>' \
-  WG1200_RELEASE_TAG='<TAG>' WG1200_INSTALL_DIR="$HOME/.local/bin" \
+WG1200_GITHUB_REPOSITORY='andrevza/weatherxm-cli-flasher' \
+  WG1200_RELEASE_TAG='v0.1.1' WG1200_INSTALL_DIR="$HOME/.local/bin" \
   sh ./scripts/install-wg1200.sh
 ```
 
@@ -252,6 +252,50 @@ Long-running operations report measured completed bytes, rate, elapsed time, and
 
 Stage-only defaults to `--verify-mode fast`; select `--verify-mode thorough` to add a complete physical SHA-256 readback of the target image. Before either mode can write, it verifies source SHA-256, Secure Boot V2 signature and live device signer trust, validates the freshly selected inactive target and backup, and captures exact pre-write baselines for preserved regions. Fast uses the bundled ESP32-S3 RAM stub's `SPI_FLASH_MD5` for backup freshness and every preserved region, including bootloader, partition table, OTA metadata, active OTA, factory, SPIFFS, NVS, certificates and calibration. These device digests are routine equality checks for accidental changes, not cryptographic authentication. Unsupported or unavailable MD5 during pre-write snapshots falls back to Thorough before confirmation; a digest mismatch blocks staging. After writing, Fast checks the exact target image MD5, rechecks each preserved-region baseline with device MD5, and compares OTA metadata byte-for-byte. Thorough performs every Fast check, including the target MD5 and MD5 comparisons for every unchanged region, then adds full physical SHA-256 baselines and post-write checks for unchanged regions plus full target-image SHA-256 readback. Neither mode writes OTA metadata or activates the staged image. A target verification failure stops the transaction, preserves the target for diagnosis, audits all unchanged regions where serial access remains available, reports changed/unverified results, and attempts normal-boot cleanup. It never retries or rewrites automatically. The ordinary installation gate remains blocked.
 
+## Recommended upgrade sequence
+
+Use this sequence for each gateway; determine slot names from that device's live OTA state. Never assume a slot number based on another unit.
+
+1. Inspect the gateway and its current metadata-selected firmware:
+
+   ```sh
+   wg1200 info --port /dev/ttyUSB0 --json --redact
+   wg1200 verify --port /dev/ttyUSB0 --json --redact
+   wg1200 ota status --port /dev/ttyUSB0 --json --redact
+   ```
+
+2. Check the selected firmware against that gateway's Secure Boot evidence, then download and authenticate the exact inventory version:
+
+   ```sh
+   wg1200 security check weatherxm --version <version> --port /dev/ttyUSB0 --json --redact
+   wg1200 firmware download weatherxm --version <version>
+   ```
+
+3. Stage into the inactive OTA slot. Review the live target, backup choice, risk summary, and exact confirmation phrase:
+
+   ```sh
+   wg1200 flash weatherxm --stage-only --version <version> --port /dev/ttyUSB0 --verify-mode thorough
+   ```
+
+   Staging does not change OTA metadata or activate the image. Its Thorough mode includes a full physical SHA-256 readback. Review the result, then inspect both OTA slots:
+
+   ```sh
+   wg1200 ota status --port /dev/ttyUSB0 --verify-mode thorough --json --redact
+   ```
+
+4. Save a fresh metadata backup and dry-run activation using the target slot chosen from this gateway's status output:
+
+   ```sh
+   wg1200 ota backup --port /dev/ttyUSB0 --output ./otadata-before-activation.bin --json --redact
+   wg1200 ota activate --target <ota_0-or-ota_1> --version <version> --port /dev/ttyUSB0 \
+     --metadata-backup-manifest ./otadata-before-activation.bin.manifest.json \
+     --verify-mode thorough --dry-run --json --redact
+   ```
+
+5. If the read-only plan is correct, repeat activation without `--dry-run` in an interactive terminal and enter the exact confirmation. Review its post-boot Secure Boot, loaded slot, and firmware startup evidence, then confirm the running firmware and services through the local REST API at `http://<gateway-address>/api/v1/info`.
+
+Staging and activation remain separate operations. A metadata-changing activation makes its prior metadata backup stale; create a new backup before any later activation. Automatic rollback and recovery boot are not guaranteed.
+
 ## Docker
 
 The image supports the host architecture, including Linux ARM64 systems such as Raspberry Pi. Pass the serial device through explicitly:
@@ -276,9 +320,9 @@ Tests use fixtures and mocks. They do not connect to a gateway or perform firmwa
 
 ## Release process
 
-The tagged CI workflow builds each target on a matching native runner, smoke-tests startup and the serial binding, then waits for its configured self-hosted Linux ARM64 read-only device gate. If a tag is pushed, that workflow creates a draft prerelease; this local finalization does not push the commit or tag and does not create a public release. The read-only hardware gate does not exercise writes. Maintainer-reported stage-only and earlier development-build OTA switching results are separately qualified in the hardware ledger; they do not prove automatic rollback, interruption recovery, or compatibility with every gateway. See the [stable release notes](docs/release-v0.1.0.md) and historical [RC notes](docs/release-v0.1.0-rc.1.md).
+The `v0.1.1` tag workflow builds each stable target on a matching native runner, runs standalone smoke tests, creates `SHA256SUMS`, and waits for its configured self-hosted Linux ARM64 read-only device gate before creating a draft release. The gate performs read-only device checks only; it does not exercise writes. The reported 0.8.34-to-0.9.4 upgrade used a development CLI and is separately qualified in [the hardware ledger](docs/hardware-validation.md). It does not prove automatic rollback, interruption recovery, or compatibility with every gateway. The previous stable release notes remain at [v0.1.0](docs/release-v0.1.0.md); v0.1.1 scope and limits are in [these release notes](docs/release-v0.1.1.md).
 
-The hardware gate is read-only and does not enable firmware writes. The CLI currently blocks all installation attempts because installed-bootloader recovery behavior and physical preservation validation remain incomplete. Automated firmware-write testing remains fixture/mock-only. Never use the release gate to run `flash`.
+The release workflow's self-hosted hardware gate is read-only and does not enable or perform firmware writes. The separately guarded `flash weatherxm --stage-only` command is the only application-byte write path; it requires a verified image, live device-specific security checks, a fresh inactive-slot backup, preserved-region validation, and exact confirmation. Automated write regressions use fixtures/mocks; the workflow hardware gate must never run `flash`.
 
 ## License
 
