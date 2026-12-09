@@ -83,6 +83,12 @@ function validCacheMetadata(metadata: CacheMetadata): boolean {
     typeof item.manifestUrl === 'string' && typeof item.downloadedAt === 'string' && validCacheEntry(item.entry));
 }
 
+function descriptorVersionMatches(catalogVersion: string, embeddedVersion: string): boolean {
+  const expected = catalogVersion.replace(/^v/i, '').trim();
+  const actual = embeddedVersion.replace(/^v/i, '').trim();
+  return actual === expected || actual.startsWith(`${expected}-`) || actual.startsWith(`${expected}+`);
+}
+
 export async function listCachedFirmware(cacheDirectory = defaultCacheDirectory()): Promise<CachedInventoryItem[]> {
   let names: string[];
   try { names = await readdir(cacheDirectory); }
@@ -111,10 +117,10 @@ export async function listCachedFirmware(cacheDirectory = defaultCacheDirectory(
       if (data.byteLength !== metadata.entry.bytes) errors.push('image size does not match retained catalog metadata');
       if (!evidence.descriptor || data.byteLength > WG1200_CONSTANTS.MAX_APP_SIZE_BYTES ||
           (metadata.entry.category && evidence.descriptor.firmwareType !== metadata.entry.category)) errors.push('image structure, descriptor family, or application size is invalid');
-      if (evidence.descriptor && evidence.descriptor.version.replace(/^v/i, '').trim() !== metadata.entry.version.replace(/^v/i, '').trim()) errors.push('retained version does not match the embedded application descriptor');
+      if (evidence.descriptor && !descriptorVersionMatches(metadata.entry.version, evidence.descriptor.version)) errors.push('retained version does not match the embedded application descriptor');
       for (const association of associations) {
         if (association.entry.sha256.toLowerCase() !== actual || association.entry.bytes !== data.byteLength ||
-            association.entry.version.replace(/^v/i, '').trim() !== (evidence.descriptor?.version ?? '').replace(/^v/i, '').trim() ||
+            !evidence.descriptor || !descriptorVersionMatches(association.entry.version, evidence.descriptor.version) ||
             familyOf(association.entry) !== evidence.descriptor?.firmwareType) errors.push(`retained catalog association '${association.catalogId || '(unknown id)'}' conflicts with image evidence`);
       }
       if (!evidence.signatureValid) errors.push(`Secure Boot V2 signature is not valid: ${evidence.errors.join('; ')}`);
@@ -162,7 +168,7 @@ export async function readCachedFirmware(file: string, cacheDirectory = defaultC
   const signature = validateImage({ ...entry, sha256: actual }, data);
   const descriptor = parseAppDescriptor(data);
   if (!descriptor) throw new Error('Cached firmware has no valid ESP application descriptor');
-  if (entry.version.replace(/^v/i, '').trim() !== descriptor.version.replace(/^v/i, '').trim()) throw new Error('Retained catalog version does not match the embedded firmware descriptor');
+  if (!descriptorVersionMatches(entry.version, descriptor.version)) throw new Error('Retained catalog version does not match the embedded firmware descriptor');
   return { entry, verified: { entry, data, sha256: actual }, descriptor, cachePath: absolute, reused: true, signature, selectionSource: 'retained-cache' };
 }
 

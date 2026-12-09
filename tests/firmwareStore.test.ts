@@ -86,6 +86,17 @@ describe('verified persistent firmware cache', () => {
     expect(await listCachedFirmware(dir)).toMatchObject([{ sha256: createHashHex(data), status: 'verified', versions: ['0.8.34'] }]);
   });
 
+  it('accepts a safe embedded build suffix while retaining the catalog release version', async () => {
+    const dir = await tempDir(); const { data } = createSignedWeatherXmImage('0.8.34-gabcdef'); const mock = fetchMock(data);
+    const retained = await getOfficialFirmware({ key: 'weatherxm', version: '0.8.34', manifestUrl: 'https://flash.weatherxm.com/firmware/manifest.json', cacheDirectory: dir, fetcher: mock.fetcher });
+    expect(retained.descriptor.version).toBe('0.8.34-gabcdef');
+    expect(await listCachedFirmware(dir)).toMatchObject([{ status: 'verified', versions: ['0.8.34'] }]);
+    for (const name of await readdir(dir)) if (name.startsWith('catalog-')) await rm(join(dir, name), { force: true });
+    const offline = await getOfficialFirmware({ key: 'weatherxm', version: '0.8.34', manifestUrl: 'https://flash.weatherxm.com/firmware/manifest.json', offline: true, cacheDirectory: dir,
+      fetcher: vi.fn(async () => { throw new TypeError('offline'); }) as unknown as typeof fetch });
+    expect(offline.cachePath).toBe(retained.cachePath);
+  });
+
   it('retains and validates a catalog used by offline inventory listing', async () => {
     const dir = await tempDir(); const { data } = createSignedWeatherXmImage(); const manifest = manifestFor(data) as FirmwareManifest;
     const url = 'https://flash.weatherxm.com/firmware/manifest.json';
