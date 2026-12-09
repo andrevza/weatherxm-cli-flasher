@@ -369,6 +369,22 @@ describe('boot log evidence', () => {
     expect(withoutMqtt.health.mqttConnected).toBe(false);
   });
 
+  it.each(['0.8.34-g86b609b', '0.9.4-g68681d6'])('recognizes the unchanged WeatherXM TB MQTT connect sequence on %s', (version) => {
+    const lines = [
+      `I (1378) app_init: App version: ${version}`,
+      'I (21779) TB: Starting MQTT client from keepalive task',
+      'I (21780) TB: MQTT state before connect',
+      'W (23509) TB: Connection SUCCESS',
+    ];
+    const result = analyzeBootLogs(lines);
+    expect(result.health.mqttConnected).toBe(true);
+    expect(result.healthDetails.mqtt).toMatchObject({ status: 'VERIFIED', evidence: lines[3], uptimeMs: 23509 });
+    expect(JSON.parse(JSON.stringify(result)).health.mqttConnected).toBe(true);
+    expect(analyzeBootLogs(['W (23509) OtherSubsystem: Connection SUCCESS']).health.mqttConnected).toBe(false);
+    expect(analyzeBootLogs(['W (23509) TB: Connection SUCCESS']).health.mqttConnected).toBe(false);
+    expect(analyzeBootLogs(['I TB: MQTT state before connect', 'W TB: Connection FAILED', 'W TB: Connection SUCCESS']).health.mqttConnected).toBe(false);
+  });
+
   it.each([
     { slot: 'ota_0', offset: '0x420000' },
     { slot: 'ota_1', offset: '0x820000' },
@@ -482,6 +498,34 @@ describe('boot log evidence', () => {
     expect(result.healthDetails.nvs.status).toBe('VERIFIED');
     expect(result.healthDetails.httpServer.startup).toBe('STARTING');
     expect(result.healthDetails.internet.status).toBe('VERIFIED');
+    expect(result.healthDetails.mqtt.status).toBe('VERIFIED');
+  });
+
+  it('redacts captured boot evidence before it enters JSON report lines or saved-capture data', async () => {
+    const encoder = new TextEncoder();
+    const readable = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(encoder.encode([
+        'I (100) GPS latitude: -33.9, longitude: 18.4',
+        'WS PubKey:', '=========================', '12 34 56 78', '=========================',
+        'WS SN:', '=========================', 'ab cd ef', '=========================',
+        '--- WS1001 Packet Received ---', 'RSSI: -67, SNR: 8', '=========================', '01 02 ab cd', '=========================',
+        'I (200) MQTT connected successfully',
+      ].join('\r\n') + '\r\n'));
+      controller.close();
+    } });
+    const port = { readable, async close() {} };
+    const live: string[] = [];
+    const result = await captureBootLogs(port, 100, (line) => live.push(line), expected, undefined, undefined, true);
+    const reportJson = JSON.stringify(result);
+    const capturedText = result.lines.join('\n');
+    for (const secret of ['-33.9', '18.4', '12 34 56 78', 'ab cd ef', '01 02 ab cd']) {
+      expect(reportJson).not.toContain(secret);
+      expect(capturedText).not.toContain(secret);
+      expect(live.join('\n')).not.toContain(secret);
+    }
+    expect(capturedText).toContain('[REDACTED PUBLIC KEY; 4 bytes]');
+    expect(capturedText).toContain('[REDACTED SERIAL NUMBER; 3 bytes]');
+    expect(capturedText).toContain('[REDACTED RADIO PAYLOAD; 4 bytes]');
     expect(result.healthDetails.mqtt.status).toBe('VERIFIED');
   });
 });

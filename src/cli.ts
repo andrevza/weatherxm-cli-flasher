@@ -13,7 +13,7 @@ import { createWriteStream } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { resolve as resolvePath } from 'node:path';
 import { finished } from 'node:stream/promises';
-import { analyzeBootLogs, LogSanitizer } from './upstream/flasher/serialLog.js';
+import { analyzeBootLogs, captureBootLogs, LogSanitizer } from './upstream/flasher/serialLog.js';
 import { formatSanitizedMonitorLine, monitorColorEnabled, monitorSerial, type MonitorLevel, writeMonitorOutput } from './monitor.js';
 import { formatCheckOutput, formatDryRunOutput, formatStatusOutput, standalonePresentationFixture } from './presentation.js';
 import { redactOutput, standaloneRedactionFixture } from './redaction.js';
@@ -340,6 +340,22 @@ async function main() {
     process.stdout.write(`${JSON.stringify(analyzeBootLogs(lines), null, 2)}\n`);
     return;
   }
+  if (process.argv[2] === '--boot-redaction-smoke') {
+    const lines = [
+      'I (1378) app_init: App version: 0.9.4-g68681d6',
+      'I (2000) GPS latitude: -33.9, longitude: 18.4',
+      'WS PubKey:', '=========================', '12 34 56 78', '=========================',
+      'WS SN:', '=========================', 'ab cd ef', '=========================',
+      '--- WS1001 Packet Received ---', 'RSSI: -67, SNR: 8', '=========================', '01 02 ab cd', '=========================',
+      'I (21779) TB: Starting MQTT client from keepalive task',
+      'I (21780) TB: MQTT state before connect',
+      'W (23509) TB: Connection SUCCESS',
+    ];
+    const readable = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(`${lines.join('\r\n')}\r\n`)); controller.close(); } });
+    const result = await captureBootLogs({ readable, async close() {} }, 100, undefined, {}, undefined, undefined, true);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
   const args = parseArgs(process.argv.slice(2));
   if (args.command === 'help') return help(args.helpTarget, args.json || args.noColor);
   if (args.command === 'monitor') { await runMonitor(args); return; }
@@ -363,7 +379,7 @@ async function main() {
         progress.log('OTA METADATA BACKUP VERIFIED');
       } else if (args.subcommand === 'restore') {
         if (!stdin.isTTY || !stdout.isTTY) throw new Error('EMERGENCY OTA RECOVERY BLOCKED: explicit high-risk confirmation requires an interactive terminal');
-        report = await restoreOtaMetadata({ portPath: args.port, baudRate: args.baud, verbose: args.verbose, traceSerial: args.traceSerial,
+        report = await restoreOtaMetadata({ portPath: args.port, baudRate: args.baud, verbose: args.verbose, traceSerial: args.traceSerial, redact: args.redact,
           metadataBackupManifest: args.metadataBackupManifest!, progress, signal: cancellation.signal, bootLogSeconds: args.bootLogSeconds,
           onBootLine: bootPresenter!.onLine,
           confirm: async (plan) => {
@@ -395,7 +411,7 @@ async function main() {
         progress.log('ACTIVATION DRY RUN COMPLETE — NO FLASH WRITES PERFORMED');
       } else {
         if (!stdin.isTTY || !stdout.isTTY) throw new Error('OTA ACTIVATION BLOCKED: explicit confirmation requires an interactive terminal');
-        report = await activateOtaSlot({ portPath: args.port, baudRate: args.baud, verbose: args.verbose, traceSerial: args.traceSerial,
+        report = await activateOtaSlot({ portPath: args.port, baudRate: args.baud, verbose: args.verbose, traceSerial: args.traceSerial, redact: args.redact,
           target: args.target as 'ota_0' | 'ota_1', metadataBackupManifest: args.metadataBackupManifest!, progress, signal: cancellation.signal,
           bootLogSeconds: args.bootLogSeconds, verificationMode: args.verifyMode ?? 'fast', firmwareVersion: args.firmwareVersion, firmwareFile: args.firmwareFile,
           manifestUrl: args.manifest, offline: args.offline, cacheDirectory: args.cacheDirectory, onBootLine: bootPresenter!.onLine, confirm: async (plan) => {
@@ -758,7 +774,7 @@ async function main() {
     };
     const result = await flashDevice({ portPath: args.port, baudRate: args.baud, firmwareKey: args.subcommand, manifestUrl: args.manifest,
       recovery: args.recover, force: args.force, dryRun: args.dryRun, traceSerial: args.traceSerial, verbose: args.verbose, confirm, approveComparisonException,
-      bootLogSeconds: args.monitor ? 0 : args.bootLogSeconds, onBootLine: (line) => progress.log(`[boot] ${line}`), progress, offline: args.offline, cacheDirectory: args.cacheDirectory });
+      bootLogSeconds: args.monitor ? 0 : args.bootLogSeconds, onBootLine: (line) => progress.log(`[boot] ${line}`), redact: args.redact, progress, offline: args.offline, cacheDirectory: args.cacheDirectory });
     progress.close();
     if (result.alreadyInstalled) {
       if (args.json) process.stdout.write(`${JSON.stringify({ alreadyInstalled: true, flashModified: false, comparison: result.comparison }, null, 2)}\n`);

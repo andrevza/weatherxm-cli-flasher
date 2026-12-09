@@ -1,5 +1,78 @@
 # Raspberry Pi 5 read-only hardware validation
 
+## Maintainer-reported 0.8.34 to 0.9.4 upgrade (9 December 2026)
+
+The maintainer reports a successful stage-and-activate upgrade of one WG1200
+from `0.8.34-g86b609b` to `0.9.4-g68681d6`. Codex did not connect to the
+gateway or perform any hardware operation for this record. The report states
+that the device is an ESP32-S3 revision 0.2 with 16 MiB flash, Secure Boot V2
+enabled, flash encryption disabled, and 4 MiB `ota_0`/`ota_1` app partitions.
+The device-specific signer and eFuse security-version checks reportedly
+passed for the candidate.
+
+Before activation, `ota_1` was selected and ran 0.8.34; `ota_0` held the
+verified, inactive 0.9.4 image. Staging used the existing stage-only path and
+did not change OTA metadata. The reported 0.9.4 source SHA-256 is
+`33a389d11e1f50d701fb2b38322a033af43b7e60498405cc924eec28540139b5`; the
+preserved 0.8.34 image SHA-256 is
+`bb5af75dfe1b5df7d973110d834c8b7c26af983acc0ff2728900b3ca88dc19eb`. These
+are records of this run, not policy constants. Source authenticity, image
+size/hash, image structure, RSA-PSS signature, signer compatibility and the
+observed security-version floor were reported verified before the write.
+
+Activation reportedly validated the device-bound metadata backup and both
+target and recovery image evidence, compared exact signed-image lengths with
+on-chip MD5, then updated one 4 KiB OTA metadata sector. No application
+partition was rewritten during activation. The metadata sequence changed from
+6 to 7 and selected `ota_0`. The recovery image remained in `ota_1`.
+
+After activation, the reported bootloader log said Secure Boot V2 signature
+verification succeeded and loaded the application at `0x420000` (`ota_0`).
+The application reported `0.9.4-g68681d6` and started. The maintainer reports
+that Wi-Fi and station-pairing configuration remained intact, station
+reception reached 100%, and the local `/api/v1/info` response reported the
+new firmware, connected Wi-Fi and paired station. The task also supplied the
+three-line ThingsBoard MQTT connect excerpt; it reports the same
+`TB: Starting MQTT client from keepalive task`, `TB: MQTT state before
+connect`, and `TB: Connection SUCCESS` format for both 0.8.34 and 0.9.4.
+Sensitive API identity fields, device names, network identifiers, coordinates
+and raw UART values are intentionally omitted.
+
+This is maintainer-supplied evidence, not a transcript stored in this
+repository or an independently reproduced run. No complete 9 December UART
+capture, raw verification output, exact deployed executable checksum or full
+REST response is retained here. In particular, the supplied data does not
+establish automatic rollback behavior, and the preserved 0.8.34 recovery app
+was not independently boot-tested after this upgrade. The reported final
+state is 0.9.4 selected in `ota_0`, with 0.8.34 preserved in `ota_1`.
+
+### Firmware compatibility evidence review
+
+The 7 November 0.8.34 acceptance entry below records Secure Boot success,
+`ota_1` selection, app version reporting, LittleFS/NVS startup, Wi-Fi/internet,
+HTTP startup, MQTT communication and WS1001 reception. It preserves only a
+short boot excerpt, not the original full transcript. For 9 December, the
+maintainer's task report supplies the MQTT excerpt and the post-boot REST
+summary; it does not include complete UART evidence for every subsystem.
+
+| Classification | Evidence-based finding |
+|---|---|
+| Unchanged | The supplied TB MQTT startup/state/success messages are effectively identical for 0.8.34 and 0.9.4. |
+| Changed in 0.9.4 | App version changed to `0.9.4-g68681d6`; boot loaded `ota_0` at `0x420000` after activation, and metadata sequence advanced from 6 to 7. |
+| Newly introduced in 0.9.4 | None established by the retained excerpts. |
+| Existing CLI parsing defect | The analyzer required `MQTT` in the success line and therefore missed the generic TB `Connection SUCCESS`, even with the preceding MQTT-client and pre-connect context. This affects both versions. |
+| Development-introduced CLI defect | No evidence establishes that this MQTT parsing issue was introduced by recent development; repository history is not a captured run comparison. |
+| Insufficient evidence | Differences in ROM/second-stage logs, Secure Boot wording, LittleFS/NVS diagnostics, credentials/certificates, DHCP/internet/HTTP details, station pairing/activity, warnings/errors and redaction cannot be compared line-by-line without the original 0.9.4 capture. The supplied 0.9.4 REST values confirm service outcomes, not their UART wording. |
+
+The MQTT recognition correction uses the bounded TB startup and pre-connect
+context rather than version-specific firmware matching. Generic network
+connectivity or an unrelated subsystem's `Connection SUCCESS` is not treated
+as MQTT evidence. `--redact` also needs to be applied before captured lines
+enter the JSON report: the earlier live presenter redacted radio/key byte rows,
+but the capture analyzer retained a separate unsuppressed `boot.lines` copy.
+The follow-up regression covers the analyzer report, line callback and
+captured text together.
+
 ## Maintainer-reported v0.1.0-rc.1 physical acceptance (7 November 2026)
 
 The maintainer reports that the Linux ARM64 `v0.1.0-rc.1` executable was

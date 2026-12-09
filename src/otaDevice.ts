@@ -270,7 +270,7 @@ async function resetNormalBootWithReceiver(port: NodeSerialPort, progress?: Prog
 }
 
 async function captureOtaBoot(portPath: string, expected: { slotOffset: number; firmwareVersion: string }, seconds: number,
-  progress: ProgressReporter | undefined, onBootLine?: (line: string) => void) {
+  progress: ProgressReporter | undefined, onBootLine?: (line: string) => void, redact = false) {
   const lifecycle = (stage: string, state: 'start' | 'complete' | 'failed', detail?: string) => {
     if (state === 'start') progress?.log(`${stage}...`);
     else progress?.log(`${stage} ${state === 'complete' ? 'DONE' : 'FAILED'}${detail ? ` — ${detail}` : ''}`);
@@ -287,7 +287,7 @@ async function captureOtaBoot(portPath: string, expected: { slotOffset: number; 
         progress?.stage(`Capturing live boot output (${seconds} seconds)`);
         progress?.log('--- WG1200 BOOT LOG ---');
         progress?.suspend();
-      });
+      }, redact);
     progress?.resume();
     progress?.finish(boot.captureError ? 'failed' : 'complete', boot.captureError ?? `captured ${seconds} seconds after reset release`);
     progress?.log('--- BOOT CAPTURE COMPLETE ---');
@@ -444,7 +444,7 @@ export async function activateOtaSlot(options: ActivationOptions & { target: 'ot
   }, () => captureResetAfterOpen);
   const boot = await captureOtaBoot(options.portPath, {
     slotOffset: options.target === 'ota_0' ? WG1200_CONSTANTS.APP_OTA_0.offset : WG1200_CONSTANTS.APP_OTA_1.offset,
-    firmwareVersion: transaction.firmwareVersion }, options.bootLogSeconds ?? 15, options.progress, options.onBootLine);
+    firmwareVersion: transaction.firmwareVersion }, options.bootLogSeconds ?? 15, options.progress, options.onBootLine, Boolean(options.redact));
   const bootVerified = boot.expectedSlotObserved === true && boot.secureBootVerified;
   const applicationVerified = boot.applicationStarted && boot.expectedFirmwareObserved === true && !boot.bootFailureObserved;
   const bootValidationFailed = boot.bootFailureObserved || boot.expectedSlotObserved === false || boot.expectedFirmwareObserved === false;
@@ -494,7 +494,7 @@ export async function restoreOtaMetadata(options: DeviceOptions & { metadataBack
   }, () => captureResetAfterOpen);
   const boot = await captureOtaBoot(options.portPath, {
     slotOffset: transaction.target === 'ota_0' ? WG1200_CONSTANTS.APP_OTA_0.offset : WG1200_CONSTANTS.APP_OTA_1.offset,
-    firmwareVersion: transaction.firmwareVersion }, options.bootLogSeconds ?? 15, options.progress, options.onBootLine);
+    firmwareVersion: transaction.firmwareVersion }, options.bootLogSeconds ?? 15, options.progress, options.onBootLine, Boolean(options.redact));
   const bootValidationFailed = boot.bootFailureObserved || boot.expectedSlotObserved === false || boot.expectedFirmwareObserved === false;
   return { outcome: boot.expectedSlotObserved && boot.secureBootVerified && boot.applicationStarted && !boot.bootFailureObserved
     ? 'OTA METADATA RECOVERY COMPLETE' : bootValidationFailed ? 'OTA METADATA UPDATED; BOOT VALIDATION FAILED' : 'OTA METADATA UPDATED; BOOT UNVERIFIED', metadataUpdated: true,

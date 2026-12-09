@@ -1,4 +1,5 @@
 // Adapted for the WG1200 CLI from WeatherXM/web-flasher commit 35b2ecc4ccb31799ecd720609786362a99b3e33a (Apache-2.0); downstream changes are documented in UPSTREAM_NOTICES.md.
+import { redactOutput } from '../../redaction.js';
 export interface BootLogAnalysis {
   lines: string[];
   rawText: string;
@@ -66,6 +67,7 @@ function detectBootEvidence(lines: string[], expected: { slotOffset?: number; fi
     internet: emptyEvidence(), mqtt: emptyEvidence(), weatherStationPacket: emptyEvidence(),
     stationReception: { ...emptyEvidence(), percentage: null }, stationOwnership: emptyEvidence(), stationActive: emptyEvidence(),
   };
+  let tbMqttConnectPending = false;
   const uptime = (line: string): number | null => {
     const match = line.match(/\b\w?\s*\((\d+)\)/);
     return match ? Number(match[1]) : null;
@@ -153,9 +155,16 @@ function detectBootEvidence(lines: string[], expected: { slotOffset?: number; fi
 
     const mqttSuccess = /mqtt.*(?:connected successfully|connection successful|connected)|connected to mqtt|mqtt (?:publish|subscribe).*success/i.test(clean);
     const mqttFailure = /mqtt.*(?:connection failed|connect failed|disconnected|error|publish failed|subscribe failed)/i.test(clean);
-    if (mqttSuccess) healthDetails.mqtt = record(healthDetails.mqtt, 'VERIFIED', clean);
+    // WeatherXM logs TB's generic "Connection SUCCESS" without the MQTT
+    // label. Attribute it only after the explicit MQTT client/connect markers.
+    if (/\bTB:\s*Starting MQTT client from keepalive task\b/i.test(clean)) tbMqttConnectPending = false;
+    if (/\bTB:\s*MQTT state before connect\b/i.test(clean)) tbMqttConnectPending = true;
+    if (tbMqttConnectPending && /\bTB:\s*(?:Connection FAILED|Connection ERROR)\b/i.test(clean)) tbMqttConnectPending = false;
+    const tbMqttSuccess = tbMqttConnectPending && /\bTB:\s*Connection SUCCESS\b/i.test(clean);
+    if (tbMqttSuccess) tbMqttConnectPending = false;
+    if (mqttSuccess || tbMqttSuccess) healthDetails.mqtt = record(healthDetails.mqtt, 'VERIFIED', clean);
     else if (mqttFailure) healthDetails.mqtt = record(healthDetails.mqtt, 'FAILED', clean, 'The latest MQTT connection or operation evidence indicates a failure/disconnection.');
-    health.mqttConnected ||= mqttSuccess;
+    health.mqttConnected ||= mqttSuccess || tbMqttSuccess;
 
     const packetSuccess = /(?:valid )?ws\s*[- ]?1001\s+(?:weather )?packet (?:received|decoded)|weather[- ]station.*(?:valid )?packet (?:received|decoded)|packet decoded successfully/i.test(clean);
     const packetFailure = /weather[- ]station.*(?:packet (?:invalid|decode failed)|communication failed)|ws\s*[- ]?1001.*(?:invalid|decode error)/i.test(clean);
@@ -320,6 +329,7 @@ export async function captureBootLogs(
   expected: { slotOffset?: number; firmwareVersion?: string } = {},
   resetAfterListenerReady?: () => Promise<void>,
   onCaptureStarted?: () => void,
+  redact = false,
 ): Promise<BootLogAnalysis> {
   if (!port) {
     return analyzeBootLogs([], expected);
@@ -352,7 +362,11 @@ export async function captureBootLogs(
     const reader = textDecoder.readable.getReader();
 
     let buffer = '';
-    const sanitizer = new LogSanitizer();
+    const sanitizer = new LogSanitizer({ suppressRadioPayloads: redact });
+    const safeLine = (line: string) => {
+      const sanitized = sanitizer.sanitizeLine(line.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').trim());
+      return sanitized === null || !redact ? sanitized : redactOutput(sanitized);
+    };
     let readPromise = reader.read();
     if (resetAfterListenerReady) await resetAfterListenerReady();
     // The requested capture interval begins only after the intentional reset
@@ -376,7 +390,7 @@ export async function captureBootLogs(
         buffer = splitLines.pop() ?? '';
 
         for (const rawLine of splitLines) {
-          const cleanLine = sanitizer.sanitizeLine(rawLine.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').trim());
+          const cleanLine = safeLine(rawLine);
           if (cleanLine !== null && cleanLine.length > 0) {
             lines.push(cleanLine);
             if (onLine) onLine(cleanLine);
@@ -388,7 +402,7 @@ export async function captureBootLogs(
 
     if (buffer.trim().length) {
       incompleteFinalLine = true;
-      const cleanLine = sanitizer.sanitizeLine(buffer.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').trim());
+      const cleanLine = safeLine(buffer);
       if (cleanLine !== null) {
         lines.push(cleanLine);
         onLine?.(cleanLine);

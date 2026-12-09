@@ -23,7 +23,7 @@ import { ConfirmationCancelledError, establishProtectedRegionSnapshot, RegionVer
 
 export const STAGE_ONLY_WXM_0834_SHA256 = 'bb5af75dfe1b5df7d973110d834c8b7c26af983acc0ff2728900b3ca88dc19eb';
 
-export interface DeviceOptions { portPath: string; baudRate?: number; traceSerial?: boolean; verbose?: boolean; progress?: ProgressReporter; offline?: boolean; cacheDirectory?: string; signal?: AbortSignal; }
+export interface DeviceOptions { portPath: string; baudRate?: number; traceSerial?: boolean; verbose?: boolean; redact?: boolean; progress?: ProgressReporter; offline?: boolean; cacheDirectory?: string; signal?: AbortSignal; }
 
 export class StageOnlyOperationError extends Error {
   constructor(message: string, public kind: 'operator_cancelled' | 'operator_declined' | 'preflight_blocked' | 'transport_error' | 'firmware_verification_failed' | 'physical_write_failed' | 'post_write_verification_failed' | 'device_reset_failed',
@@ -1000,7 +1000,7 @@ export async function flashDevice(options: DeviceOptions & {
   const bootPort = bootSeconds > 0 ? new NodeSerialPort(options.portPath, trace, undefined, true, serialLifecycle(options), Boolean(options.verbose || options.traceSerial)) : undefined;
   options.progress?.stage('Capturing restart and normal boot output');
   const boot = bootPort
-    ? await captureBootLogs(bootPort, bootSeconds * 1000, options.onBootLine, { slotOffset: completed.targetOffset, firmwareVersion: selectedDescriptor.version })
+    ? await captureBootLogs(bootPort, bootSeconds * 1000, options.onBootLine, { slotOffset: completed.targetOffset, firmwareVersion: selectedDescriptor.version }, undefined, undefined, Boolean(options.redact))
     : analyzeBootLogs([], { slotOffset: completed.targetOffset, firmwareVersion: selectedDescriptor.version });
   options.progress?.finish('complete', boot.bootObserved ? 'boot output captured' : 'no boot output observed');
   if (!flashComparison) throw new Error('Firmware comparison was not completed');

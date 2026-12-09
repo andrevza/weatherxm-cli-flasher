@@ -30,4 +30,4 @@ The result states remain separate:
 - **Device trust:** not established until the image signing key is compared with read-only Secure Boot evidence from a specific gateway.
 - **Installation compatibility and authorization:** separate device preflight and policy decisions.
 
-Selection, downloading, caching, inspection, and successful cryptographic verification do not authorize flash writes or OTA activation. Existing device identity, partition, signer-trust, recovery, metadata transaction, confirmation, and hard-block installation checks remain in force. The generic installer remains blocked; the scoped stage-only path remains pinned to its reviewed image and target.
+Selection, downloading, caching, inspection, and successful cryptographic verification do not authorize flash writes or OTA activation. Existing device identity, partition, signer-trust, recovery, metadata transaction, confirmation, and hard-block installation checks remain in force. The generic installer remains blocked; the scoped stage-only path accepts an exact verified WeatherXM inventory selection or a signed local image and writes only to the freshly identified inactive OTA partition.

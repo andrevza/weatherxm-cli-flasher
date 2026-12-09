@@ -206,4 +206,20 @@ describe('standalone executable packaging', () => {
     const simpleJson = JSON.parse(execFileSync(executable, ['--version', '--json'], { encoding: 'utf8', env, timeout: 15_000 }));
     expect(simpleJson).toEqual({ application: 'WeatherXM WG1200 Flasher', version: metadata.packageVersion });
   });
+
+  it.skipIf(!builtExecutable)('redacts boot capture evidence and detects WeatherXM MQTT in the actual executable', () => {
+    const executable = resolve(builtExecutable!);
+    const env = { PATH: '', TMPDIR: tmpdir(), TMP: tmpdir(), TEMP: tmpdir(), NO_COLOR: '1' };
+    const report = JSON.parse(execFileSync(executable, ['--boot-redaction-smoke'], { encoding: 'utf8', env, timeout: 15_000 }));
+    expect(report.health.mqttConnected).toBe(true);
+    expect(report.healthDetails.mqtt).toMatchObject({ status: 'VERIFIED', evidence: 'W (23509) TB: Connection SUCCESS' });
+    const serialized = JSON.stringify(report);
+    for (const secret of ['-33.9', '18.4', '12 34 56 78', 'ab cd ef', '01 02 ab cd']) expect(serialized).not.toContain(secret);
+    expect(serialized).toContain('[REDACTED LOCATION]');
+    expect(serialized).toContain('[REDACTED PUBLIC KEY; 4 bytes]');
+    expect(serialized).toContain('[REDACTED SERIAL NUMBER; 3 bytes]');
+    expect(serialized).toContain('[REDACTED RADIO PAYLOAD; 4 bytes]');
+    expect(serialized).toContain('0.9.4-g68681d6');
+    expect(serialized).toContain('RSSI: -67, SNR: 8');
+  });
 });
