@@ -8,6 +8,7 @@ import { WG1200_CONSTANTS } from '../src/upstream/flasher/constants.js';
 import type { FirmwareManifest } from '../src/upstream/flasher/manifest.js';
 import { validateManifest } from '../src/upstream/flasher/manifest.js';
 import { createSignedWeatherXmImage } from './fixtures/secureFirmware.js';
+import { selectStageOnlyFirmware } from '../src/device.js';
 
 const dirs: string[] = [];
 async function tempDir() { const dir = await mkdtemp(join(tmpdir(), 'wg1200-fw-cache-')); dirs.push(dir); return dir; }
@@ -56,6 +57,24 @@ describe('verified persistent firmware cache', () => {
     expect(validateManifest(genericCatalog).firmwares.wxm_stable_default.version).toBe('0.8.34');
     const changedDefault = { ...manifest, defaults: { weatherxm: 'weatherxm_0_9_4_exp' } } as FirmwareManifest;
     expect(resolveCatalogFirmware(changedDefault, 'weatherxm').key).toBe('weatherxm_0_9_4_exp');
+  });
+
+  it('selects WeatherXM 0.9.4 through the inventory resolver and retains historical cached selection offline', async () => {
+    const dir = await tempDir(); const { data } = createSignedWeatherXmImage('0.9.4-g68681d6');
+    const manifest = manifestFor(data) as FirmwareManifest;
+    manifest.firmwares.weatherxm.version = '0.9.4';
+    const url = 'https://flash.weatherxm.com/firmware/manifest.json';
+    const fetcher = vi.fn(async (input: string | URL | Request) => String(input).endsWith('/manifest.json')
+      ? new Response(JSON.stringify(manifest), { status: 200 })
+      : new Response(Buffer.from(data), { status: 200, headers: { 'content-length': String(data.byteLength) } })) as unknown as typeof fetch;
+    const selected = await selectStageOnlyFirmware({ version: '0.9.4', manifestUrl: url, cacheDirectory: dir, fetcher });
+    expect(selected).toMatchObject({ entry: { version: '0.9.4' }, descriptor: { version: '0.9.4-g68681d6' }, reused: false });
+    expect(selected.verified.sha256).toBe(createHashHex(data));
+    for (const name of await readdir(dir)) if (name.startsWith('catalog-')) await rm(join(dir, name), { force: true });
+    const offline = await selectStageOnlyFirmware({ version: '0.9.4', manifestUrl: url, offline: true, cacheDirectory: dir,
+      fetcher: vi.fn(async () => { throw new TypeError('offline'); }) as unknown as typeof fetch });
+    expect(offline.cachePath).toBe(selected.cachePath);
+    expect(offline.reused).toBe(true);
   });
 
   it('downloads exact release, verifies image/hash/signature, promotes atomically and reuses offline', async () => {

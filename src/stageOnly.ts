@@ -7,6 +7,7 @@ import { parseEsp32S3ImageBoundary, type SecureBootImageEvidence } from './upstr
 import { getEmbeddedBuildInfo } from './buildInfo.js';
 import type { ProgressReporter } from './progress.js';
 import type { VerificationMode } from './verification.js';
+import { WG1200_CONSTANTS } from './upstream/flasher/constants.js';
 
 export interface InactiveBackupManifest {
   backupFormatVersion: 1;
@@ -244,8 +245,8 @@ export async function createInactiveBackup(input: {
 }
 
 export interface StageOnlySummary {
-  deviceModel: string; deviceName: string; activeSlot: 'ota_1'; activeFirmware: string | null;
-  targetSlot: 'ota_0'; targetOffset: number; targetLength: number;
+  deviceModel: string; deviceName: string; activeSlot: 'ota_0' | 'ota_1'; activeFirmware: string | null;
+  targetSlot: 'ota_0' | 'ota_1'; targetOffset: number; targetLength: number;
   firmwareVersion: string; firmwareSha256: string; imageBytes: number;
   backupFile: string; backupSha256: string; backupFirmwareVersion: string | null;
   backupSignatureStatus: 'valid' | 'invalid' | 'not-verified' | 'no-signature' | 'unsupported';
@@ -309,12 +310,13 @@ export interface StageOnlyOperations {
 }
 
 export async function runStageOnlyTransaction(operations: StageOnlyOperations, input: {
-  activeSlot: 'ota_0' | 'ota_1'; targetOffset: number; targetLength: number; firmwareBytes: Uint8Array; expectedSha256: string;
+  activeSlot: 'ota_0' | 'ota_1'; targetSlot: 'ota_0' | 'ota_1'; targetOffset: number; targetLength: number; firmwareBytes: Uint8Array; expectedSha256: string;
   expectedMd5: string; otadataBefore: Uint8Array; confirm: () => Promise<boolean>; verificationMode?: VerificationMode;
 }): Promise<{ outcome: 'FIRMWARE STAGED AND VERIFIED — NOT ACTIVATED'; hardwareMd5Verified: true; expectedMd5: string; actualMd5: string; expectedSha256: string; actualSha256: string | null; bytesRead: number; range: { start: number; end: number }; integrityAudit: IntegrityAuditEntry[] }> {
-  if (input.activeSlot !== 'ota_1' || input.targetOffset !== 0x420000 || input.targetLength !== 0x400000 ||
+  const target = input.targetSlot === 'ota_0' ? WG1200_CONSTANTS.APP_OTA_0 : WG1200_CONSTANTS.APP_OTA_1;
+  if (input.targetSlot === input.activeSlot || input.targetOffset !== target.offset || input.targetLength !== target.size ||
       input.firmwareBytes.length === 0 || input.firmwareBytes.length > input.targetLength) {
-    throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: only the validated 4 MiB ota_0 partition is supported');
+    throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: target must be the exact validated inactive OTA partition and contain the complete image');
   }
   if (createHash('sha256').update(input.firmwareBytes).digest('hex').toLowerCase() !== input.expectedSha256.toLowerCase()) {
     throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: selected bytes do not match the official firmware SHA-256');
@@ -324,7 +326,7 @@ export async function runStageOnlyTransaction(operations: StageOnlyOperations, i
     throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: image digest or OTA metadata snapshot is invalid');
   }
   const eraseEnd = input.targetOffset + Math.ceil(input.firmwareBytes.length / 0x1000) * 0x1000;
-  if (eraseEnd > input.targetOffset + input.targetLength) throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: erase range exceeds ota_0');
+  if (eraseEnd > input.targetOffset + input.targetLength) throw new Error(`STAGING BLOCKED — PREFLIGHT FAILED: erase range exceeds ${input.targetSlot}`);
   if (!(await input.confirm())) throw new Error('STAGING BLOCKED — OPERATOR CANCELLED: no write was started');
   let fresh = false;
   try { fresh = await operations.revalidate(); }

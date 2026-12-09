@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compareImageBytes, createInactiveBackup, createPartitionBackup, runStageOnlyTransaction, StageOnlyVerificationFailure, validateInactiveBackup, type StageOnlyOperations } from '../src/stageOnly.js';
 import { retryExactConfirmation } from '../src/verification.js';
+import { createLocalStageOnlyFirmware } from '../src/device.js';
+import { createSignedWeatherXmImage } from './fixtures/secureFirmware.js';
 
 const bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
 const sha = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
@@ -48,13 +50,21 @@ function ops(overrides: Partial<StageOnlyOperations> = {}) {
     resetNormal: vi.fn(async () => { events.push('reset'); }),
   };
   return { events, mock: { ...defaults, ...overrides }, input: {
-    activeSlot: 'ota_1' as const, targetOffset: 0x420000, targetLength: 0x400000,
+    activeSlot: 'ota_1' as const, targetSlot: 'ota_0' as const, targetOffset: 0x420000, targetLength: 0x400000,
     firmwareBytes: bytes, expectedSha256: sha(bytes), expectedMd5: md5(bytes),
     otadataBefore: new Uint8Array(8192).fill(0xaa), confirm: vi.fn(async () => true),
   } };
 }
 
 describe('stage-only transaction', () => {
+  it('accepts an explicitly selected, valid local WeatherXM image and rejects invalid image bytes', async () => {
+    const { data } = createSignedWeatherXmImage('0.9.4-g68681d6');
+    await expect(createLocalStageOnlyFirmware(data, '/tmp/weatherxm-local.bin')).resolves.toMatchObject({
+      entry: { category: 'weatherxm', version: '0.9.4-g68681d6' }, verified: { sha256: sha(data) }, cachePath: '/tmp/weatherxm-local.bin',
+    });
+    await expect(createLocalStageOnlyFirmware(new Uint8Array([0, 1, 2]), '/tmp/invalid.bin')).rejects.toThrow(/FIRMWARE INVALID/);
+  });
+
   it('defaults to Fast, verifies on-chip MD5 and protected state, preserves otadata, and never calls activation', async () => {
     const { events, mock, input } = ops();
     const result = await runStageOnlyTransaction(mock, input);
@@ -72,9 +82,9 @@ describe('stage-only transaction', () => {
     expect(events).toEqual(['revalidate', 'write', 'md5', 'sha256', 'audit', 'otadata', 'reset']);
   });
 
-  it('blocks an active ota_0, wrong target, oversized write, hash mismatch, and operator cancellation before writing', async () => {
+  it('blocks an active target, wrong target layout, oversized image, hash mismatch, and operator cancellation before writing', async () => {
     for (const overrides of [
-      { activeSlot: 'ota_0' as const }, { targetOffset: 0x820000 }, { targetLength: 0x3fffff },
+      { activeSlot: 'ota_0' as const }, { targetOffset: 0x820000 }, { targetLength: 0x3fffff }, { targetSlot: 'ota_1' as const },
       { expectedSha256: '0'.repeat(64) },
     ]) {
       const { mock, input } = ops();
@@ -84,6 +94,14 @@ describe('stage-only transaction', () => {
     const { mock, input } = ops(); input.confirm = vi.fn(async () => false);
     await expect(runStageOnlyTransaction(mock, input)).rejects.toThrow(/OPERATOR CANCELLED/);
     expect(mock.writeApplication).not.toHaveBeenCalled();
+  });
+
+  it('stages to ota_1 when fresh selection says ota_0 is active', async () => {
+    const { events, mock, input } = ops();
+    const result = await runStageOnlyTransaction(mock, { ...input, activeSlot: 'ota_0', targetSlot: 'ota_1', targetOffset: 0x820000 });
+    expect(result.range).toEqual({ start: 0x820000, end: 0x820008 });
+    expect(events).toEqual(['revalidate', 'write', 'md5', 'audit', 'otadata', 'reset']);
+    expect(mock.writeApplication).toHaveBeenCalledWith(0x820000, bytes);
   });
 
   it('blocks if live revalidation fails and handles write interruption as potentially partial', async () => {

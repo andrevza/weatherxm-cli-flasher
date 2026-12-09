@@ -1037,10 +1037,12 @@ export class Wg1200Transport {
     });
   }
 
-  /** The dedicated stage-only writer is restricted to ota_0 while ota_1 is validated active. */
+  /** Dedicated staging writer accepts only the freshly selected inactive OTA slot. */
   public async installStageOnlyApplication(slotOffset: number, activeSlot: 'ota_0' | 'ota_1', firmwareBytes: Uint8Array, onProgress?: (completed: number, total: number) => void): Promise<void> {
-    if (activeSlot !== 'ota_1' || slotOffset !== WG1200_CONSTANTS.APP_OTA_0.offset) {
-      throw new Error('Stage-only writer accepts only inactive ota_0 while ota_1 is active');
+    const targetSlot = activeSlot === 'ota_0' ? 'ota_1' : 'ota_0';
+    const target = targetSlot === 'ota_0' ? WG1200_CONSTANTS.APP_OTA_0 : WG1200_CONSTANTS.APP_OTA_1;
+    if (slotOffset !== target.offset || firmwareBytes.byteLength === 0 || firmwareBytes.byteLength > target.size) {
+      throw new Error('Stage-only writer accepts only a bounded image for the exact inactive OTA partition');
     }
     await this.installApplication(slotOffset, firmwareBytes, onProgress);
   }
@@ -1059,9 +1061,9 @@ export class Wg1200Transport {
     return compareHexHashes(chipMd5, expectedMd5);
   }
 
-  /** The stage-only fast path permits device-side MD5 only for the exact inactive ota_0 partition. */
-  public async md5InactiveOta0(): Promise<string> {
-    const target = WG1200_CONSTANTS.APP_OTA_0;
+  /** Device-side MD5 for a validated OTA partition backup freshness check. */
+  public async md5OtaPartition(slot: 'ota_0' | 'ota_1'): Promise<string> {
+    const target = slot === 'ota_0' ? WG1200_CONSTANTS.APP_OTA_0 : WG1200_CONSTANTS.APP_OTA_1;
     return this.md5FlashRegion(target.offset, target.size);
   }
 

@@ -53,6 +53,19 @@ describe('stage-only CLI guards', () => {
     cleanup();
     expect(source.listenerCount('SIGINT')).toBe(0);
   });
+  it('accepts inventory-version and explicit-image selection while requiring the existing port and confirmation safeguards', () => {
+    const version = run('flash', 'weatherxm', '--stage-only', '--version', '0.9.4');
+    expect(version.status).not.toBe(0);
+    expect(version.stderr).toContain('flash requires --port');
+    expect(version.stderr).not.toContain('supported only for firmware');
+    const local = run('flash', 'weatherxm', '--stage-only', '--firmware-file', '/tmp/local.bin');
+    expect(local.status).not.toBe(0);
+    expect(local.stderr).toContain('flash requires --port');
+    expect(local.stderr).not.toContain('firmware-file is supported only');
+    const both = run('flash', 'weatherxm', '--stage-only', '--version', '0.9.4', '--firmware-file', '/tmp/local.bin');
+    expect(both.status).not.toBe(0);
+    expect(both.stderr).toContain('cannot be used together');
+  });
   it('requires an interactive per-operation backup decision and refuses generic confirmation/bypass flags', () => {
     const noPort = run('flash', 'weatherxm', '--stage-only');
     expect(noPort.status).not.toBe(0);

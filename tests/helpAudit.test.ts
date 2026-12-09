@@ -45,7 +45,7 @@ describe('complete CLI help audit', () => {
     const discovered = subcommandsInBlock(group);
     if (group === 'backup') { discovered.add('active'); discovered.add('inactive'); }
     if (group === 'flash') {
-      // Stage-only is deliberately constrained to the single reviewed firmware target.
+      // Stage-only remains scoped to WeatherXM and does not enable generic installation.
       expect(parserSource).toContain("out.subcommand !== 'weatherxm'");
       discovered.add('weatherxm');
     }

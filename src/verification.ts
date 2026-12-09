@@ -50,7 +50,7 @@ export class ConfirmationCancelledError extends Error {
   constructor(message = 'Stage-only confirmation cancelled; no write was started') { super(message); this.name = 'ConfirmationCancelledError'; }
 }
 
-/** Compares a verified local backup with the fixed inactive ota_0 range. MD5 is a speed check, not authentication. */
+/** Compares a verified local backup with one exact OTA partition. MD5 is a speed check, not authentication. */
 export async function verifyInactiveBackupFreshness(input: {
   mode: VerificationMode;
   address: number;
@@ -63,8 +63,9 @@ export async function verifyInactiveBackupFreshness(input: {
   onFallback?: (reason: string) => void;
   now?: () => number;
 }): Promise<RegionVerificationRecord> {
-  const target = WG1200_CONSTANTS.APP_OTA_0;
-  if (input.address !== target.offset || input.length !== target.size) throw new Error('Fast freshness verification is restricted to the exact inactive ota_0 partition');
+  const validTarget = [WG1200_CONSTANTS.APP_OTA_0, WG1200_CONSTANTS.APP_OTA_1]
+    .some((target) => input.address === target.offset && input.length === target.size);
+  if (!validTarget) throw new Error('Fast freshness verification is restricted to an exact OTA partition');
   if (!/^[a-f0-9]{32}$/i.test(input.expectedMd5) || !/^[a-f0-9]{64}$/i.test(input.expectedSha256)) throw new Error('Verified backup reference digests are malformed');
   const now = input.now ?? (() => performance.now());
   if (input.mode === 'fast') {

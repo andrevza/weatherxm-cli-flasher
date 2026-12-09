@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { assertCompleteProtectedRegionSnapshots, stageOnlyProtectedRanges, type StageOnlyRegionDigestSnapshot, type Wg1200Inspection, type Wg1200Transport } from './upstream/flasher/transport.js';
 import { WG1200_CONSTANTS } from './upstream/flasher/constants.js';
 import { EXPECTED_WG1200_PARTITIONS, parsePartitionTableWithMetadata } from './upstream/flasher/partitions.js';
@@ -16,7 +17,7 @@ import { compareSecureBootTrust, verifySecureBootV2Image, type SecureBootDeviceS
 import { compareImageBytes, createInactiveBackup, createPartitionBackup, validateInactiveBackup, runStageOnlyTransaction, StageOnlyVerificationFailure, type IntegrityAuditEntry, type StageOnlySummary, type InactiveBackupManifest } from './stageOnly.js';
 import { getApplicationEraseRange } from './upstream/flasher/writeGuard.js';
 import { DEFAULT_MANIFEST_URL } from './catalog.js';
-import { getOfficialFirmware, type FirmwareProgress } from './firmwareStore.js';
+import { getOfficialFirmware, inspectFirmwareImage, type FirmwareProgress } from './firmwareStore.js';
 import type { ProgressReporter } from './progress.js';
 import { ConfirmationCancelledError, establishProtectedRegionSnapshot, RegionVerificationMismatch, verifyInactiveBackupFreshness, type RegionVerificationRecord, type VerificationMode } from './verification.js';
 
@@ -110,6 +111,7 @@ export function assertInstallSecurityEvidence(image: SecureBootImageEvidence, de
 
 export function assertStageOnlySecurityEvidence(image: SecureBootImageEvidence, device: SecureBootDeviceState): void {
   if (!device.chip.model.toLowerCase().includes('esp32-s3') || device.chip.status !== 'verified') throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: unsupported or unverified chip');
+  if (image.chipId !== 9) throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: candidate is not an ESP32-S3 image');
   if (!image.imageFormatValid || !image.imageDigestValid || !image.signatureValid) throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: candidate Secure Boot V2 signature is invalid');
   if (device.secureBootV2.state !== 'enabled' || device.secureBootV2.status !== 'verified') throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: device Secure Boot V2 state is not verified enabled');
   const trust = compareSecureBootTrust(image, device);
@@ -205,7 +207,7 @@ export async function backupDiscoveredPartition(options: DeviceOptions & { outpu
   } finally { options.progress?.stage('Returning gateway to normal boot'); await disconnectAndReport(transport, options.progress); }
 }
 
-/** First physical stage-only operation: writes only ota_0 and never commits OTA metadata. */
+/** Stage-only writes the fresh OTA inactive slot and never commits OTA metadata. */
 export type StageOnlyBackupDecision =
   | { choice: 'create'; outputPath: string }
   | { choice: 'reuse'; manifestPath: string }
@@ -213,11 +215,13 @@ export type StageOnlyBackupDecision =
 
 export async function stageOnlyFirmware(options: DeviceOptions & {
   backupManifestPath?: string;
+  firmwareVersion?: string;
+  firmwareFile?: string;
   verificationMode?: VerificationMode;
-  chooseBackup?: (details: { targetSlot: 'ota_0'; targetOffset: number; targetLength: number; existingFirmware: string | null }) => Promise<StageOnlyBackupDecision>;
+  chooseBackup?: (details: { targetSlot: 'ota_0' | 'ota_1'; targetOffset: number; targetLength: number; existingFirmware: string | null }) => Promise<StageOnlyBackupDecision>;
   confirm: (summary: StageOnlySummary) => Promise<boolean>;
 }): Promise<{
-  outcome: 'FIRMWARE STAGED AND VERIFIED — NOT ACTIVATED'; targetSlot: 'ota_0'; activeSlot: 'ota_1';
+  outcome: 'FIRMWARE STAGED AND VERIFIED — NOT ACTIVATED'; targetSlot: 'ota_0' | 'ota_1'; activeSlot: 'ota_0' | 'ota_1';
   firmwareVersion: string; secureBootSignatureVerified: true; signerSlot0Trusted: true;
   firmwareSha256: string; actualSha256: string | null; expectedMd5: string; actualMd5: string; hardwareMd5Verified: true; bytesRead: number;
   targetRange: { start: number; end: number }; eraseRange: { start: number; end: number };
@@ -228,15 +232,21 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
   const verificationMode = options.verificationMode ?? 'fast';
   const backupFreshnessChecks: RegionVerificationRecord[] = [];
   options.progress?.log(`Verification mode: ${verificationMode.toUpperCase()}. Device-side MD5 is a routine equality check, not cryptographic authentication; source SHA-256, Secure Boot signature, signer trust and security checks remain mandatory.${verificationMode === 'thorough' ? ' Thorough adds complete physical target SHA-256 readback.' : ''}`);
-  options.progress?.stage('Retrieving and verifying official firmware', undefined, 'checking persistent cache and official manifest');
-  const selected = await loadSelectedFirmware('weatherxm', DEFAULT_MANIFEST_URL, {
-    progress: (event) => options.progress?.event(event), offline: options.offline, cacheDirectory: options.cacheDirectory,
-  });
-  options.progress?.finish('complete', selected.reused ? 'verified local cache reused' : 'downloaded and verified cache entry');
+  options.progress?.stage(options.firmwareFile ? 'Verifying explicit local firmware image' : 'Retrieving and verifying firmware inventory selection', undefined,
+    options.firmwareFile ? options.firmwareFile : 'checking persistent cache and official manifest');
+  let selected: SelectedFirmware & { cachePath: string; reused: boolean };
+  if (options.firmwareFile) {
+    selected = await createLocalStageOnlyFirmware(new Uint8Array(await readFile(options.firmwareFile)), options.firmwareFile);
+    options.progress?.finish('complete', 'local image structure, digest and signature verified');
+  } else {
+    selected = await selectStageOnlyFirmware({ version: options.firmwareVersion, offline: options.offline, cacheDirectory: options.cacheDirectory,
+      progress: (event) => options.progress?.event(event) });
+    options.progress?.finish('complete', selected.reused ? 'verified local cache reused' : 'downloaded and verified cache entry');
+  }
   if (options.signal?.aborted) throw new StageOnlyOperationError('Operation cancelled with Ctrl+C', 'operator_cancelled', false, null, null);
-  if (selected.entry.version !== '0.8.34' || selected.entry.sha256.toLowerCase() !== STAGE_ONLY_WXM_0834_SHA256 ||
-      selected.descriptor.firmwareType !== 'weatherxm' || selected.entry.category !== 'weatherxm') {
-    throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: official WeatherXM 0.8.34 artifact identity does not match the approved digest');
+  if (selected.descriptor.firmwareType !== 'weatherxm' || (selected.entry.category && selected.entry.category !== 'weatherxm') ||
+      selected.verified.data.byteLength !== selected.entry.bytes || selected.verified.sha256.toLowerCase() !== selected.entry.sha256.toLowerCase()) {
+    throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: selected image identity, family, length, or SHA-256 is invalid');
   }
   const image = verifySecureBootV2Image(selected.verified.data);
   image.secureVersion = selected.descriptor.secureVersion;
@@ -256,43 +266,52 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
     options.progress?.finish('complete', 'ROM stub ready');
     options.progress?.stage('Preflighting device and partition layout');
     assertSafeInspection(before, await exactLayoutErrors(transport));
-    if (before.otadata.isAmbiguous || before.otadata.activeSlot !== 'ota_1' || before.otadata.targetSlot !== 'ota_0' ||
-        before.otadata.targetOffset !== WG1200_CONSTANTS.APP_OTA_0.offset) throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: live OTA state must select ota_1 with ota_0 inactive');
-    if (!isValidAppDescriptor(before.currentFirmware) || before.currentFirmware?.firmwareType !== 'weatherxm' || before.currentFirmware.version !== '0.8.34-g86b609b') {
-      throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: active ota_1 firmware is not the confirmed WeatherXM 0.8.34-g86b609b build');
+    if (before.otadata.isAmbiguous || !['ota_0', 'ota_1'].includes(before.otadata.activeSlot) ||
+        !['ota_0', 'ota_1'].includes(before.otadata.targetSlot) || before.otadata.activeSlot === before.otadata.targetSlot) {
+      throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: live OTA metadata must unambiguously identify distinct active and inactive OTA partitions');
+    }
+    const activeSlot = before.otadata.activeSlot as 'ota_0' | 'ota_1';
+    const targetSlot = before.otadata.targetSlot as 'ota_0' | 'ota_1';
+    const target = targetSlot === 'ota_0' ? WG1200_CONSTANTS.APP_OTA_0 : WG1200_CONSTANTS.APP_OTA_1;
+    const foundTarget = before.partitions[targetSlot];
+    if (before.otadata.targetOffset !== target.offset || !foundTarget || foundTarget.offset !== target.offset || foundTarget.size !== target.size ||
+        foundTarget.type !== EXPECTED_WG1200_PARTITIONS[targetSlot].type || foundTarget.subtype !== EXPECTED_WG1200_PARTITIONS[targetSlot].subtype) {
+      throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: inactive OTA partition does not match the exact validated WG1200 layout');
+    }
+    if (!isValidAppDescriptor(before.currentFirmware) || before.currentFirmware?.firmwareType !== 'weatherxm') {
+      throw new Error(`STAGING BLOCKED — PREFLIGHT FAILED: active ${activeSlot} does not contain a valid WeatherXM application descriptor`);
     }
     const security = await transport.readSecureBootConfiguration();
     throwIfAborted(options.signal);
     assertStageOnlySecurityEvidence(image, security);
-    const target = WG1200_CONSTANTS.APP_OTA_0;
     let backupManifestPath = options.backupManifestPath;
     if (options.chooseBackup) {
-      const choice = await options.chooseBackup({ targetSlot: 'ota_0', targetOffset: target.offset, targetLength: target.size,
+      const choice = await options.chooseBackup({ targetSlot, targetOffset: target.offset, targetLength: target.size,
         existingFirmware: before.inactiveFirmware?.version ?? null });
       throwIfAborted(options.signal);
       if (choice.choice === 'decline') throw new Error('STAGING BLOCKED — BACKUP REQUIRED: current stage-only policy does not permit proceeding without a verified target backup');
       if (choice.choice === 'reuse') backupManifestPath = choice.manifestPath;
       if (choice.choice === 'create') {
-        const created = await createOtaBackupWithTransport(transport, choice.outputPath, 'ota_0',
+        const created = await createOtaBackupWithTransport(transport, choice.outputPath, targetSlot,
           { model: security.chip.model, revision: security.chip.revision }, options.progress, options.signal);
         if (!created.independentReadbackVerified) throw new Error('STAGING BLOCKED — BACKUP INVALID: newly created backup failed independent readback');
         backupManifestPath = `${choice.outputPath}.manifest.json`;
       }
     }
     if (!backupManifestPath) throw new Error('STAGING BLOCKED — BACKUP REQUIRED: create a new backup or provide a verified backup manifest');
-    const backup = await validateInactiveBackup(backupManifestPath, { label: 'ota_0', offset: target.offset, length: target.size });
+    const backup = await validateInactiveBackup(backupManifestPath, { label: targetSlot, offset: target.offset, length: target.size });
     throwIfAborted(options.signal);
     const verifyBackupFreshness = async () => {
-      options.progress?.stage(verificationMode === 'fast' ? 'Checking ota_0 backup freshness with device-side MD5' : 'Checking ota_0 backup freshness with physical SHA-256 read', target.size);
+      options.progress?.stage(verificationMode === 'fast' ? `Checking ${targetSlot} backup freshness with device-side MD5` : `Checking ${targetSlot} backup freshness with physical SHA-256 read`, target.size);
       try {
         const result = await verifyInactiveBackupFreshness({ mode: verificationMode, address: target.offset, length: target.size,
           expectedMd5: backup.backupMd5, expectedSha256: backup.manifest.sha256,
-          deviceMd5: () => transport.md5InactiveOta0(),
+          deviceMd5: () => transport.md5OtaPartition(targetSlot),
           readSha256: () => transport.hashRegionSha256(target.offset, target.size, (done, total) => options.progress?.bytes(done, total), options.signal),
           signal: options.signal,
           onFallback: (reason) => {
-            options.progress?.log(`Fast verification unavailable (${reason}); falling back to a full physical SHA-256 read of ota_0.`);
-            options.progress?.stage('Fallback: reading complete ota_0 for physical SHA-256', target.size);
+            options.progress?.log(`Fast verification unavailable (${reason}); falling back to a full physical SHA-256 read of ${targetSlot}.`);
+            options.progress?.stage(`Fallback: reading complete ${targetSlot} for physical SHA-256`, target.size);
           },
         });
         backupFreshnessChecks.push(result);
@@ -309,27 +328,27 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
     const otadataBefore = await transport.readOtadataSnapshot();
     if (otadataBefore.byteLength !== WG1200_CONSTANTS.OTADATA.size) throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: incomplete OTA metadata snapshot');
     const metadataState = determineActiveBootSlot(otadataBefore);
-    if (metadataState.isAmbiguous || metadataState.activeSlot !== 'ota_1' || metadataState.targetSlot !== 'ota_0' || metadataState.targetOffset !== target.offset) {
-      throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: raw OTA metadata does not confirm active ota_1 and inactive ota_0');
+    if (metadataState.isAmbiguous || metadataState.activeSlot !== activeSlot || metadataState.targetSlot !== targetSlot || metadataState.targetOffset !== target.offset) {
+      throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: raw OTA metadata does not confirm the inspected active/inactive partition pair');
     }
     let md5ProtectedSnapshots: readonly StageOnlyRegionDigestSnapshot[] | undefined;
     let protectedSnapshots: Awaited<ReturnType<Wg1200Transport['snapshotProtectedRegions']>> | undefined;
     let bootloaderHash: string | undefined;
     if (verificationMode === 'thorough') {
       options.progress?.stage('Capturing Thorough-mode device-side MD5 baselines for all unchanged regions');
-      md5ProtectedSnapshots = await transport.snapshotProtectedRegionsMd5('ota_1', (snapshot, elapsedMs) => {
+      md5ProtectedSnapshots = await transport.snapshotProtectedRegionsMd5(activeSlot, (snapshot, elapsedMs) => {
         options.progress?.log(`Protected ${snapshot.name}: MD5 SNAPSHOT @ 0x${snapshot.offset.toString(16)} length ${snapshot.size} (${(elapsedMs / 1000).toFixed(1)}s)`);
       }, options.signal);
       options.progress?.finish('complete', `${md5ProtectedSnapshots.length} unchanged-region MD5 baselines captured`);
     }
     options.progress?.stage(verificationMode === 'fast' ? 'Capturing protected-region device-side MD5 snapshots' : 'Hashing protected regions with physical SHA-256');
     const protectedCapture = await establishProtectedRegionSnapshot({ mode: verificationMode,
-      fastSnapshot: () => transport.snapshotProtectedRegionsMd5('ota_1', (snapshot, elapsedMs) => {
+      fastSnapshot: () => transport.snapshotProtectedRegionsMd5(activeSlot, (snapshot, elapsedMs) => {
         options.progress?.log(`Protected ${snapshot.name}: MD5 SNAPSHOT @ 0x${snapshot.offset.toString(16)} length ${snapshot.size} (${(elapsedMs / 1000).toFixed(1)}s)`);
       }, options.signal),
       thoroughSnapshot: async () => {
-        options.progress?.stage('Hashing protected partitions and active ota_1 with physical SHA-256');
-        const snapshots = await transport.snapshotProtectedRegions('ota_1', (name, done, total) => {
+        options.progress?.stage(`Hashing protected partitions and active ${activeSlot} with physical SHA-256`);
+        const snapshots = await transport.snapshotProtectedRegions(activeSlot, (name, done, total) => {
           options.progress?.event({ stage: `Physical SHA-256 snapshot ${name}`, completed: done, total });
         }, options.signal);
         options.progress?.finish('complete');
@@ -353,8 +372,8 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
     if (!md5ProtectedSnapshots && !protectedSnapshots) throw new Error('STAGING BLOCKED — PREFLIGHT FAILED: protected-region snapshot was not established');
     const eraseRange = getApplicationEraseRange(target.offset, selected.verified.data.byteLength);
     const summary: StageOnlySummary = {
-      deviceModel: security.chip.model, deviceName: before.deviceName ?? 'WeatherXM WG1200', activeSlot: 'ota_1', activeFirmware: before.currentFirmware?.version ?? null,
-      targetSlot: 'ota_0', targetOffset: target.offset, targetLength: target.size,
+      deviceModel: security.chip.model, deviceName: before.deviceName ?? 'WeatherXM WG1200', activeSlot, activeFirmware: before.currentFirmware?.version ?? null,
+      targetSlot, targetOffset: target.offset, targetLength: target.size,
       firmwareVersion: selected.entry.version, firmwareSha256: selected.verified.sha256, imageBytes: selected.verified.data.byteLength,
       backupFile: backup.backupPath, backupSha256: backup.manifest.sha256,
       backupFirmwareVersion: backup.manifest.firmwareVersion,
@@ -372,20 +391,21 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
         const fresh = await transport.inspect();
         assertSafeInspection(fresh, await exactLayoutErrors(transport));
         if (fresh.secureCert.sha256 !== before.secureCert.sha256 || fresh.currentFirmware?.appElfSha256 !== before.currentFirmware?.appElfSha256 ||
-            fresh.otadata.activeSlot !== 'ota_1' ||
-            fresh.otadata.targetSlot !== 'ota_0' || fresh.otadata.targetOffset !== target.offset) return false;
+            fresh.currentFirmware?.firmwareType !== 'weatherxm' || fresh.otadata.activeSlot !== activeSlot ||
+            fresh.otadata.targetSlot !== targetSlot || fresh.otadata.targetOffset !== target.offset) return false;
+        assertStageOnlySecurityEvidence(image, await transport.readSecureBootConfiguration());
         const currentOtadata = await transport.readOtadataSnapshot();
         if (!Buffer.from(currentOtadata).equals(Buffer.from(otadataBefore))) return false;
         await verifyBackupFreshness();
         if (protectedVerificationMode === 'fast') {
-          const result = await transport.verifyProtectedRegionsMd5(md5ProtectedSnapshots!, 'ota_1', (snapshot, elapsedMs) => {
+          const result = await transport.verifyProtectedRegionsMd5(md5ProtectedSnapshots!, activeSlot, (snapshot, elapsedMs) => {
             options.progress?.log(`Rechecked protected ${snapshot.name}: MD5 ${elapsedMs.toFixed(0)} ms`);
           }, options.signal);
           options.progress?.finish(result.valid ? 'complete' : 'failed', result.mismatches.join('; '));
           return result.valid;
         }
         if ((await transport.hashRegionSha256(0, WG1200_CONSTANTS.PARTITION_TABLE.offset, undefined, options.signal)) !== bootloaderHash) return false;
-        const valid = (await transport.verifyProtectedRegions(protectedSnapshots!, 'ota_1', (name, done, total) => {
+        const valid = (await transport.verifyProtectedRegions(protectedSnapshots!, activeSlot, (name, done, total) => {
           options.progress?.event({ stage: `Rechecking ${name}`, completed: done, total });
         }, options.signal)).valid;
         options.progress?.finish('complete');
@@ -393,8 +413,8 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
       },
       writeApplication: async (offset, bytes) => {
         writeStarted = true;
-        options.progress?.stage('Erasing and writing ota_0', bytes.byteLength);
-        await transport.installStageOnlyApplication(offset, 'ota_1', bytes, (done, total) => options.progress?.bytes(done, total));
+        options.progress?.stage(`Erasing and writing ${targetSlot}`, bytes.byteLength);
+        await transport.installStageOnlyApplication(offset, activeSlot, bytes, (done, total) => options.progress?.bytes(done, total));
         options.progress?.finish('complete');
       },
       readHardwareMd5: async (offset, length) => {
@@ -412,14 +432,14 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
       auditUnchanged: async () => {
         options.progress?.stage(verificationMode === 'fast' ? 'Auditing unchanged regions with ESP32 MD5' : 'Auditing unchanged regions with SHA-256');
         if (protectedVerificationMode === 'fast') {
-          const checks = await transport.auditProtectedRegionsMd5(md5ProtectedSnapshots!, 'ota_1', (snapshot, elapsedMs) => {
+          const checks = await transport.auditProtectedRegionsMd5(md5ProtectedSnapshots!, activeSlot, (snapshot, elapsedMs) => {
             options.progress?.log(`MD5 ${snapshot.name} @ 0x${snapshot.offset.toString(16)} length ${snapshot.size}: ${elapsedMs.toFixed(0)} ms`);
           }, options.signal);
           options.progress?.finish(checks.every((x) => x.status === 'UNCHANGED') ? 'complete' : 'failed');
           return checks.map((x) => ({ name: x.name, offset: x.offset, length: x.size, algorithm: x.algorithm,
             expectedDigest: x.expectedDigest, actualDigest: x.actualDigest, status: x.status }));
         }
-        const md5Checks = md5ProtectedSnapshots ? await transport.auditProtectedRegionsMd5(md5ProtectedSnapshots, 'ota_1', (snapshot, elapsedMs) => {
+        const md5Checks = md5ProtectedSnapshots ? await transport.auditProtectedRegionsMd5(md5ProtectedSnapshots, activeSlot, (snapshot, elapsedMs) => {
           options.progress?.log(`MD5 ${snapshot.name} @ 0x${snapshot.offset.toString(16)} length ${snapshot.size}: ${elapsedMs.toFixed(0)} ms`);
         }, options.signal) : [];
         const checks: IntegrityAuditEntry[] = md5Checks.map((x) => ({ name: x.name, offset: x.offset, length: x.size, algorithm: x.algorithm,
@@ -457,11 +477,11 @@ export async function stageOnlyFirmware(options: DeviceOptions & {
         options.progress?.finish('complete', 'normal boot reset signal sent');
       },
     }, {
-      activeSlot: 'ota_1', targetOffset: target.offset, targetLength: target.size,
+      activeSlot, targetSlot, targetOffset: target.offset, targetLength: target.size,
       firmwareBytes: selected.verified.data, expectedSha256: selected.verified.sha256, verificationMode,
       expectedMd5: md5Hex(selected.verified.data), otadataBefore, confirm: async () => confirmed,
     });
-    return { outcome: transaction.outcome, targetSlot: 'ota_0', activeSlot: 'ota_1', firmwareVersion: selected.entry.version,
+    return { outcome: transaction.outcome, targetSlot, activeSlot, firmwareVersion: selected.entry.version,
       secureBootSignatureVerified: true, signerSlot0Trusted: true,
       firmwareSha256: selected.verified.sha256, actualSha256: transaction.actualSha256,
       expectedMd5: transaction.expectedMd5, actualMd5: transaction.actualMd5, hardwareMd5Verified: transaction.hardwareMd5Verified, bytesRead: transaction.bytesRead,
@@ -645,11 +665,29 @@ export function firmwareSlotSummary(inspection: Wg1200Inspection) {
 }
 
 export async function loadSelectedFirmware(firmwareKey: string, manifestUrl: string, options: {
-  progress?: FirmwareProgress; version?: string; offline?: boolean; cacheDirectory?: string;
+  progress?: FirmwareProgress; version?: string; offline?: boolean; cacheDirectory?: string; fetcher?: typeof fetch;
 } = {}): Promise<SelectedFirmware & { cachePath: string; reused: boolean }> {
   const selected = await getOfficialFirmware({ key: firmwareKey, manifestUrl, ...options });
   return { entry: selected.entry, verified: selected.verified, descriptor: selected.descriptor,
     cachePath: selected.cachePath, reused: selected.reused };
+}
+
+export async function createLocalStageOnlyFirmware(data: Uint8Array, path: string): Promise<SelectedFirmware & { cachePath: string; reused: boolean }> {
+  const evidence = inspectFirmwareImage(data, path);
+  if (!evidence.descriptor || evidence.descriptor.firmwareType !== 'weatherxm' || data.byteLength === 0 ||
+      data.byteLength > WG1200_CONSTANTS.MAX_APP_SIZE_BYTES || evidence.chipId !== 9 || !evidence.imageFormatValid || !evidence.imageDigestValid || !evidence.signatureValid) {
+    throw new Error('STAGING BLOCKED — FIRMWARE INVALID: local image must be a complete, signed WeatherXM application within the WG1200 OTA partition size');
+  }
+  const entry: FirmwareEntry = { name: 'WeatherXM local image', version: evidence.descriptor.version, file: path,
+    bytes: data.byteLength, sha256: evidence.sha256, category: 'weatherxm', secure_boot_v2: true };
+  return { entry, descriptor: evidence.descriptor, verified: { entry, data, sha256: evidence.sha256 }, cachePath: path, reused: true };
+}
+
+export async function selectStageOnlyFirmware(options: {
+  version?: string; offline?: boolean; cacheDirectory?: string; progress?: FirmwareProgress;
+  manifestUrl?: string; fetcher?: typeof fetch;
+} = {}): Promise<SelectedFirmware & { cachePath: string; reused: boolean }> {
+  return loadSelectedFirmware('weatherxm', options.manifestUrl ?? DEFAULT_MANIFEST_URL, { ...options, version: options.version ?? '0.8.34' });
 }
 
 export async function checkFirmware(options: DeviceOptions & { firmwareKey: string; firmwareVersion?: string; manifestUrl: string }): Promise<FirmwareCheckResult> {

@@ -72,21 +72,21 @@ describe('stage-only verification modes', () => {
       .rejects.toBeInstanceOf(RegionVerificationMismatch);
   });
 
-  it('rejects ranges other than the exact target partition', async () => {
+  it('rejects ranges other than an exact OTA partition', async () => {
     await expect(verifyInactiveBackupFreshness({ mode: 'fast', address: target.offset + 1, length: target.size,
       expectedMd5: md5, expectedSha256: sha256, deviceMd5: async () => md5, readSha256: async () => sha256 }))
-      .rejects.toThrow(/exact inactive ota_0 partition/);
+      .rejects.toThrow(/exact OTA partition/);
   });
 
-  it('issues SPI_FLASH_MD5 only through the stub and with the exact ota_0 base and full partition length', async () => {
+  it('issues SPI_FLASH_MD5 only through the stub and with the exact selected OTA base and full partition length', async () => {
     const stubLoader = { IS_STUB: true, flashMd5sum: vi.fn(async () => md5) };
     const transport = new Wg1200Transport();
     (transport as any).loader = stubLoader;
-    await expect(transport.md5InactiveOta0()).resolves.toBe(md5);
+    await expect(transport.md5OtaPartition('ota_0')).resolves.toBe(md5);
     expect(stubLoader.flashMd5sum).toHaveBeenCalledWith(0x420000, 0x400000);
 
     (transport as any).loader = { IS_STUB: false, flashMd5sum: vi.fn(async () => md5) };
-    await expect(transport.md5InactiveOta0()).rejects.toThrow(/RAM stub is unavailable/);
+    await expect(transport.md5OtaPartition('ota_1')).rejects.toThrow(/RAM stub is unavailable/);
   });
 
   it('covers every protected range, active OTA, bootloader and OTA metadata with exact device MD5 ranges', async () => {

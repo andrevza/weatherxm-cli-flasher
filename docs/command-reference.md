@@ -47,7 +47,7 @@ Backup output paths are no-clobber. Application and partition backups do not con
 ## Flash commands and current gate
 
 - `flash diagnose --target <ota_0|ota_1> --port <path>` is read-only image diagnosis.
-- `flash weatherxm --stage-only --port <path> --backup-manifest <file>` is the only application-byte write path enabled by this CLI. It is narrowly pinned to the official 0.8.34 image written to `ota_0` while `ota_1` is active. It requires backup selection and exact interactive confirmation.
+- `flash weatherxm --stage-only --port <path> [--version <version> | --firmware-file <path>]` is the only application-byte write path enabled by this CLI. It defaults to WeatherXM 0.8.34 and accepts another exact published or retained inventory version or a signed local WeatherXM image. Each operation identifies the active and inactive OTA partitions from fresh device metadata, verifies the device's Secure Boot signer trust and security floor, requires a fresh inactive-slot backup and exact interactive confirmation, and never changes OTA metadata or activates the staged image.
 - The ordinary `flash <firmware>` installation path is hard-blocked. `--yes`, `--force`, and `--recover` cannot bypass the gate.
 
 See [backup and recovery](backup-recovery.md), [security and trust](security-trust-model.md), and [known limitations](known-limitations.md) before operating a gateway.
