@@ -60,8 +60,9 @@ function operatingSystemLabel(platform: string): string {
 function renderVersion(args: string[]): boolean {
   if (args.includes('--version') && args.some((arg, index) => arg === '--version' && args[index + 1] && !args[index + 1].startsWith('-')) &&
       (args[0] === 'check' || (args[0] === 'security' && args[1] === 'check') || (args[0] === 'firmware' && ['download', 'compare'].includes(args[1] ?? '')) ||
-        (args[0] === 'flash' && args[1] === 'weatherxm' && args.includes('--stage-only') && !args.includes('--firmware-file')))) return false;
-  if (args.includes('--version') && args.includes('--firmware-file') && args[0] === 'flash') return false;
+        (args[0] === 'flash' && args[1] === 'weatherxm' && args.includes('--stage-only') && !args.includes('--firmware-file')) ||
+        (args[0] === 'ota' && args[1] === 'activate' && !args.includes('--firmware-file')))) return false;
+  if (args.includes('--version') && args.includes('--firmware-file') && (args[0] === 'flash' || (args[0] === 'ota' && args[1] === 'activate'))) return false;
   if (!args.includes('--version') && !args.includes('-v')) return false;
   const unsupported = args.filter((arg) => !['--version', '-v', '--verbose', '--json', '--redact'].includes(arg));
   if (unsupported.length) throw new Error(`Version options cannot be combined with commands or other options: ${unsupported.join(' ')}`);
@@ -140,7 +141,7 @@ function parseArgs(argv: string[]): Args {
     if (out.verifyMode && !out.stageOnly && !(out.command === 'ota' && ['status', 'activate'].includes(out.subcommand ?? ''))) throw new Error('--verify-mode requires flash --stage-only, ota status, or ota activate');
     if (out.backupManifest && out.command !== 'flash') throw new Error('--backup-manifest is supported only by flash --stage-only');
     if ((out.yes || out.recover) && out.command !== 'flash') throw new Error('--yes and --recover are supported only by flash');
-    if (manifestProvided && !['firmware', 'check', 'flash', 'security'].includes(out.command)) throw new Error('--manifest is supported only by firmware list/download/compare, check, flash, and security check');
+    if (manifestProvided && !['firmware', 'check', 'flash', 'security'].includes(out.command) && !(out.command === 'ota' && out.subcommand === 'activate')) throw new Error('--manifest is supported only by firmware, check, flash, security check, and ota activate');
     if (manifestProvided && out.command === 'flash' && out.subcommand === 'diagnose') throw new Error('--manifest is not supported by read-only flash diagnose, which uses the approved pinned image');
     if (manifestProvided && out.command === 'security' && out.subcommand !== 'check') throw new Error('--manifest is supported only by security check');
     if (out.traceSerial && !['info', 'verify', 'status', 'check', 'flash', 'security', 'ota'].includes(out.command)) throw new Error('--trace-serial requires a device command');
@@ -166,9 +167,9 @@ function parseArgs(argv: string[]): Args {
       throw new Error('backup requires `backup <active|inactive> --port <path> --output <file>` or `backup partition <name> --port <path> --output <file>`; it never overwrites existing files');
     }
     if (out.firmwareFile && out.firmwareVersion) throw new Error('--firmware-file and --version cannot be used together');
-    if (out.firmwareVersion && !(out.command === 'firmware' && ['download', 'compare'].includes(out.subcommand ?? '') && !out.firmwareFile) && !(out.command === 'check') && !(out.command === 'security' && out.subcommand === 'check') && !(out.command === 'flash' && out.stageOnly && !out.firmwareFile)) throw new Error('--version <version> is supported only for firmware download/compare, device checks, and inventory-selected stage-only firmware');
+    if (out.firmwareVersion && !(out.command === 'firmware' && ['download', 'compare'].includes(out.subcommand ?? '') && !out.firmwareFile) && !(out.command === 'check') && !(out.command === 'security' && out.subcommand === 'check') && !(out.command === 'flash' && out.stageOnly && !out.firmwareFile) && !(out.command === 'ota' && out.subcommand === 'activate' && !out.firmwareFile)) throw new Error('--version <version> is supported only for firmware download/compare, device checks, stage-only, and ota activate');
     if (out.backupPath && !(out.command === 'firmware' && out.subcommand === 'compare')) throw new Error('--backup is supported only by firmware compare');
-    if (out.firmwareFile && !(out.command === 'firmware' && out.subcommand === 'compare') && !(out.command === 'flash' && out.stageOnly)) throw new Error('--firmware-file is supported only by firmware compare or flash --stage-only');
+    if (out.firmwareFile && !(out.command === 'firmware' && out.subcommand === 'compare') && !(out.command === 'flash' && out.stageOnly) && !(out.command === 'ota' && out.subcommand === 'activate')) throw new Error('--firmware-file is supported only by firmware compare, flash --stage-only, or ota activate');
     if (out.firmwareKey && !(out.command === 'firmware' && out.subcommand === 'compare')) throw new Error('--firmware is supported only by firmware compare');
     if (out.expectedSha256 && !(out.command === 'firmware' && out.subcommand === 'compare' && out.firmwareFile)) throw new Error('--expected-sha256 requires firmware compare --firmware-file');
     if (out.offline && !(['firmware', 'flash', 'check'].includes(out.command) || (out.command === 'ota' && out.subcommand === 'activate'))) throw new Error('--offline is supported only by firmware, check, flash, and ota activate commands');
@@ -389,13 +390,15 @@ async function main() {
       } else if (args.dryRun) {
         report = await dryRunOtaActivation({ portPath: args.port, baudRate: args.baud, verbose: args.verbose, traceSerial: args.traceSerial,
           target: args.target as 'ota_0' | 'ota_1', metadataBackupManifest: args.metadataBackupManifest, verificationMode: args.verifyMode ?? 'fast',
+          firmwareVersion: args.firmwareVersion, firmwareFile: args.firmwareFile, manifestUrl: args.manifest,
           offline: args.offline, cacheDirectory: args.cacheDirectory, progress, signal: cancellation.signal });
         progress.log('ACTIVATION DRY RUN COMPLETE — NO FLASH WRITES PERFORMED');
       } else {
         if (!stdin.isTTY || !stdout.isTTY) throw new Error('OTA ACTIVATION BLOCKED: explicit confirmation requires an interactive terminal');
         report = await activateOtaSlot({ portPath: args.port, baudRate: args.baud, verbose: args.verbose, traceSerial: args.traceSerial,
           target: args.target as 'ota_0' | 'ota_1', metadataBackupManifest: args.metadataBackupManifest!, progress, signal: cancellation.signal,
-          bootLogSeconds: args.bootLogSeconds, verificationMode: args.verifyMode ?? 'fast', offline: args.offline, cacheDirectory: args.cacheDirectory, onBootLine: bootPresenter!.onLine, confirm: async (plan) => {
+          bootLogSeconds: args.bootLogSeconds, verificationMode: args.verifyMode ?? 'fast', firmwareVersion: args.firmwareVersion, firmwareFile: args.firmwareFile,
+          manifestUrl: args.manifest, offline: args.offline, cacheDirectory: args.cacheDirectory, onBootLine: bootPresenter!.onLine, confirm: async (plan) => {
             const phrase = `ACTIVATE ${plan.target} SEQUENCE ${plan.proposedUpdate.sequence}`;
             return confirmWithSuspendedProgress({ phrase, progress, promptIntro: `Type exactly: ${phrase}`,
               askPhrase: async (attempt, expected) => { if (attempt > 1) progress.log(`Required confirmation: ${expected}`); const rl = createInterface({ input: stdin, output: stdout }); try { return await rl.question('Waiting for confirmation: type the exact phrase and press Enter (or type CANCEL): ', { signal: cancellation.signal }); } finally { rl.close(); } },

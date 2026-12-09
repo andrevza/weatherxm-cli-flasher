@@ -138,6 +138,20 @@ describe('stage-only CLI guards', () => {
     expect(run('ota', '--help').stdout).toContain('ota restore');
   });
 
+  it('accepts exact inventory or local-image selection for activation preflight', () => {
+    const common = ['ota', 'activate', '--target', 'ota_0', '--port', '/dev/null', '--metadata-backup-manifest', '/tmp/backup.json', '--dry-run'];
+    const versioned = run(...common, '--version', '0.9.4', '--offline', '--cache-dir', `/tmp/wg1200-empty-activate-cache-${process.pid}`);
+    expect(versioned.stderr).not.toContain('--version <version> is supported only');
+    expect(versioned.stderr).toContain('offline');
+
+    const local = run(...common, '--firmware-file', `/tmp/wg1200-missing-activation-image-${process.pid}.bin`);
+    expect(local.stderr).not.toContain('--firmware-file is supported only');
+    expect(local.stderr).toMatch(/ENOENT|no such file/i);
+
+    const conflicting = run(...common, '--version', '0.9.4', '--firmware-file', '/tmp/image.bin');
+    expect(conflicting.stderr).toContain('--firmware-file and --version cannot be used together');
+  });
+
   it('accepts configurable OTA boot capture durations but enforces the 15-second minimum', () => {
     const common = ['ota', 'activate', '--target', 'ota_0', '--metadata-backup-manifest', '/tmp/backup.json', '--port', '/dev/null', '--dry-run', '--offline', '--cache-dir', `/tmp/wg1200-empty-activation-cache-${process.pid}`];
     const tooShort = run(...common, '--boot-capture-seconds', '14');

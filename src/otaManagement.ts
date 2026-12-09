@@ -190,7 +190,7 @@ export function planOtaActivation(input: { analysis: OtaMetadataAnalysis; target
   else if (input.targetDigestMatches === false || (input.targetDigestMatches === undefined &&
       (!input.targetImageSha256 || input.targetImageSha256.toLowerCase() !== input.expectedTargetSha256.toLowerCase()))) blockers.push('Target image digest does not match the approved artifact.');
   if (!input.targetSignatureTrusted && !input.allowUnknownSignerTrust) blockers.push('Target Secure Boot signer trust is not verified by this device.');
-  if (!input.metadataBackupVerified) blockers.push('A fresh exact OTA metadata backup bound to this device is missing or invalid.');
+  if (!input.metadataBackupVerified) blockers.push('A current exact OTA metadata backup bound to this device is missing or invalid.');
   if (input.rollbackConfig === 'enabled') blockers.push('Rollback is enabled; application confirmation/rollback behavior must be reviewed before activation.');
   if (input.antiRollbackConfig === 'enabled') blockers.push('Anti-rollback is enabled; target security version must be established before activation.');
   const current = input.analysis.sectors[input.analysis.selectedSector ?? 0];

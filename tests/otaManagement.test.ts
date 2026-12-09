@@ -184,12 +184,15 @@ describe('exact OTA metadata backup', () => {
     try {
       const manifest = await createOtaMetadataBackup({ outputPath, deviceBinding: binding, readChunks: chunks(), hashLivePartition: async () => manifestSha(bytes) });
       expect(manifest.independentReadbackVerified).toBe(true); expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
-      await expect(validateOtaMetadataBackup(`${outputPath}.manifest.json`, { bytes, deviceBinding: binding })).resolves.toMatchObject({ manifest: { sha256: manifest.sha256 } });
+      const manifestPath = `${outputPath}.manifest.json`;
+      const oldManifest = { ...manifest, createdAt: '2000-01-01T00:00:00.000Z' };
+      await writeFile(manifestPath, JSON.stringify(oldManifest));
+      await expect(validateOtaMetadataBackup(manifestPath, { bytes, deviceBinding: binding })).resolves.toMatchObject({ manifest: { sha256: manifest.sha256, createdAt: '2000-01-01T00:00:00.000Z' } });
       await expect(createOtaMetadataBackup({ outputPath, deviceBinding: binding, readChunks: chunks(), hashLivePartition: async () => manifest.sha256 })).rejects.toThrow(/refusing to overwrite/);
-      await expect(validateOtaMetadataBackup(`${outputPath}.manifest.json`, { bytes, deviceBinding: { ...binding, macAddressSha256: 'c'.repeat(64) } })).rejects.toThrow(/does not bind/);
-      await expect(validateOtaMetadataBackup(`${outputPath}.manifest.json`, { bytes: new Uint8Array(8192).fill(0x51), deviceBinding: binding })).rejects.toThrow(/corrupt or stale/);
+      await expect(validateOtaMetadataBackup(manifestPath, { bytes, deviceBinding: { ...binding, macAddressSha256: 'c'.repeat(64) } })).rejects.toThrow(/does not bind/);
+      await expect(validateOtaMetadataBackup(manifestPath, { bytes: new Uint8Array(8192).fill(0x51), deviceBinding: binding })).rejects.toThrow(/corrupt or stale/);
       await writeFile(outputPath, new Uint8Array(8192).fill(0x11));
-      await expect(validateOtaMetadataBackup(`${outputPath}.manifest.json`, { bytes, deviceBinding: binding })).rejects.toThrow(/corrupt or stale/);
+      await expect(validateOtaMetadataBackup(manifestPath, { bytes, deviceBinding: binding })).rejects.toThrow(/corrupt or stale/);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
   it('reports measured backup/readback bytes and cancellation through the shared reporter', async () => {

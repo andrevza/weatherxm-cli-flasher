@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { assertSafeInspection, exactLayoutErrors, loadSelectedFirmware, STAGE_ONLY_WXM_0834_SHA256, type DeviceOptions } from './device.js';
+import { readFile } from 'node:fs/promises';
+import { assertSafeInspection, createLocalStageOnlyFirmware, exactLayoutErrors, loadSelectedFirmware, type DeviceOptions } from './device.js';
 import { DEFAULT_MANIFEST_URL } from './catalog.js';
 import { NodeSerialPort } from './nodeSerialPort.js';
 import { WG1200_CONSTANTS } from './upstream/flasher/constants.js';
@@ -79,31 +80,85 @@ function hashImage(data: Uint8Array, length: number, label: string, progress?: P
   return hash.digest('hex');
 }
 
+/** Checks one installed OTA slot against its own authenticated image baseline. */
+export function activationPartitionMatchesBaseline(header: Uint8Array, baseline: Uint8Array, onChipMd5: string): boolean {
+  const descriptor = parseAppDescriptor(header);
+  const boundary = parseEsp32S3ImageBoundary(baseline);
+  return header.byteLength === 4096 && baseline.byteLength > 0 && descriptor?.firmwareType === 'weatherxm' &&
+    Buffer.from(header).equals(Buffer.from(baseline.subarray(0, 4096))) && boundary.status === 'valid-signature' &&
+    boundary.imageLength === baseline.byteLength && createHash('md5').update(baseline).digest('hex') === onChipMd5.toLowerCase();
+}
+
 export type OtaStatusVerificationMode = 'fast' | 'thorough';
 
 type ActivationEvidence = { sourceImage: Uint8Array; sourceSha256: string; sourceMd5: string; sourceBoundary: ReturnType<typeof parseEsp32S3ImageBoundary>;
   descriptor: NonNullable<ReturnType<typeof parseAppDescriptor>>; mode: OtaStatusVerificationMode };
 
-async function loadActivationEvidence(options: DeviceOptions & { verificationMode?: OtaStatusVerificationMode }): Promise<ActivationEvidence> {
-  options.progress?.stage('Retrieving and verifying approved WeatherXM firmware');
-  const selected = await loadSelectedFirmware('weatherxm', DEFAULT_MANIFEST_URL, {
-    progress: (event) => options.progress?.event(event), offline: options.offline, cacheDirectory: options.cacheDirectory,
-  });
-  const sourceImage = selected.verified.data;
+function activationEvidence(sourceImage: Uint8Array, expectedSha256: string, expectedBytes: number, mode: OtaStatusVerificationMode): ActivationEvidence {
   const sourceSha256 = createHash('sha256').update(sourceImage).digest('hex');
   const sourceBoundary = parseEsp32S3ImageBoundary(sourceImage);
   const descriptor = parseAppDescriptor(sourceImage.subarray(0, 4096));
-  if (selected.entry.version.replace(/^v/i, '') !== '0.8.34' || selected.entry.sha256.toLowerCase() !== STAGE_ONLY_WXM_0834_SHA256 ||
-      sourceSha256 !== STAGE_ONLY_WXM_0834_SHA256 || sourceBoundary.status !== 'valid-signature' || !sourceBoundary.imageEvidence?.signatureValid ||
-      !descriptor || sourceBoundary.imageLength !== sourceImage.byteLength || selected.entry.bytes !== sourceImage.byteLength) {
-    throw new Error('Activation blocked: authenticated source is not the pinned, structurally valid WeatherXM 0.8.34 signed image');
+  if (sourceSha256 !== expectedSha256.toLowerCase() || sourceImage.byteLength !== expectedBytes || sourceBoundary.status !== 'valid-signature' ||
+      !sourceBoundary.imageEvidence?.signatureValid || !descriptor || descriptor.firmwareType !== 'weatherxm' ||
+      sourceBoundary.imageLength !== sourceImage.byteLength) {
+    throw new Error('Activation blocked: selected baseline is not an exact, structurally valid signed WeatherXM image');
   }
-  options.progress?.finish('complete', 'pinned official SHA-256 and Secure Boot V2 image signature verified');
   return { sourceImage, sourceSha256, sourceMd5: createHash('md5').update(sourceImage).digest('hex'), sourceBoundary, descriptor: descriptor!,
-    mode: options.verificationMode ?? 'fast' };
+    mode };
 }
 
-async function inspectActivationEvidence(transport: any, inspection: any, options: DeviceOptions & { target: 'ota_0' | 'ota_1'; metadataBackupManifest?: string }, evidence: ActivationEvidence) {
+type ActivationOptions = DeviceOptions & { verificationMode?: OtaStatusVerificationMode; firmwareVersion?: string; firmwareFile?: string; manifestUrl?: string };
+
+async function loadActivationEvidence(options: ActivationOptions): Promise<ActivationEvidence> {
+  options.progress?.stage(options.firmwareFile ? 'Reading and verifying selected local WeatherXM firmware' : 'Retrieving and verifying selected WeatherXM firmware');
+  const mode = options.verificationMode ?? 'fast';
+  if (options.firmwareFile) {
+    const data = new Uint8Array(await readFile(options.firmwareFile));
+    const local = await createLocalStageOnlyFirmware(data, options.firmwareFile);
+    const evidence = activationEvidence(data, local.verified.sha256, data.byteLength, mode);
+    options.progress?.finish('complete', 'local image digest and Secure Boot V2 signature verified; device trust will be checked live');
+    return evidence;
+  }
+  const selected = await loadSelectedFirmware('weatherxm', options.manifestUrl ?? DEFAULT_MANIFEST_URL, {
+    progress: (event) => options.progress?.event(event), version: options.firmwareVersion ?? '0.8.34', offline: options.offline,
+    cacheDirectory: options.cacheDirectory,
+  });
+  const evidence = activationEvidence(selected.verified.data, selected.entry.sha256, selected.entry.bytes, mode);
+  if (selected.entry.version.replace(/^v/i, '') !== (options.firmwareVersion ?? '0.8.34').replace(/^v/i, '') &&
+      !(evidence.descriptor.version.startsWith(`${selected.entry.version}-`) || evidence.descriptor.version.startsWith(`${selected.entry.version}+`))) {
+    throw new Error('Activation blocked: selected inventory version does not match the embedded application descriptor');
+  }
+  options.progress?.finish('complete', `${selected.entry.version} inventory image SHA-256 and Secure Boot V2 signature verified`);
+  return evidence;
+}
+
+function inventoryVersionForDescriptor(version: string): string {
+  // ESP application descriptors commonly append the source revision as -g<commit>.
+  return version.replace(/-g[0-9a-f]{7,}$/i, '');
+}
+
+async function loadRecoveryEvidence(header: Uint8Array, options: ActivationOptions, mode: OtaStatusVerificationMode,
+  targetEvidence: ActivationEvidence): Promise<ActivationEvidence> {
+  const descriptor = parseAppDescriptor(header);
+  if (!descriptor || descriptor.firmwareType !== 'weatherxm') throw new Error('Activation blocked: recovery slot has no valid WeatherXM application descriptor');
+  if (descriptor.version === targetEvidence.descriptor.version &&
+      Buffer.from(header).equals(Buffer.from(targetEvidence.sourceImage.subarray(0, 4096)))) return targetEvidence;
+  const installedVersion = inventoryVersionForDescriptor(descriptor.version);
+  options.progress?.stage(`Resolving authenticated recovery baseline for WeatherXM ${installedVersion}`);
+  let selected;
+  try {
+    selected = await loadSelectedFirmware('weatherxm', options.manifestUrl ?? DEFAULT_MANIFEST_URL, { version: installedVersion, offline: options.offline,
+      cacheDirectory: options.cacheDirectory, progress: (event) => options.progress?.event(event) });
+  } catch (error) {
+    throw new Error(`Activation blocked: no verified inventory baseline matches recovery firmware ${descriptor.version}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const evidence = activationEvidence(selected.verified.data, selected.entry.sha256, selected.entry.bytes, mode);
+  if (evidence.descriptor.version !== descriptor.version) throw new Error('Activation blocked: recovery inventory baseline descriptor does not exactly match the installed recovery version');
+  options.progress?.finish('complete', `${selected.entry.version} recovery baseline verified`);
+  return evidence;
+}
+
+async function inspectActivationEvidence(transport: any, inspection: any, options: ActivationOptions & { target: 'ota_0' | 'ota_1'; metadataBackupManifest?: string }, evidence: ActivationEvidence) {
   const raw = await readPartition(transport, WG1200_CONSTANTS.OTADATA.offset, WG1200_CONSTANTS.OTADATA.size, 'Reading OTA metadata', options.progress, options.signal);
   const analysis = analyzeOtaMetadata(raw, { factoryPresent: true });
   if (analysis.sectors.some((sector) => sector.state !== 'ERASED' && !sector.crcValid)) {
@@ -111,22 +166,15 @@ async function inspectActivationEvidence(transport: any, inspection: any, option
   }
   let backupVerified = false;
   if (options.metadataBackupManifest && inspection.secureCert?.sha256) {
-    options.progress?.stage('Validating fresh device-bound metadata backup');
+    options.progress?.stage('Validating device-bound metadata backup against current metadata');
     await (await import('./otaManagement.js')).validateOtaMetadataBackup(options.metadataBackupManifest, {
       bytes: raw, deviceBinding: otaDeviceBinding(inspection.macAddress, inspection.secureCert.sha256) });
     backupVerified = true;
     options.progress?.finish('complete', 'backup identity binding, SHA-256, and exact live metadata match');
   }
   const security = await transport.readSecureBootConfiguration();
-  const trust = compareSecureBootTrust(evidence.sourceBoundary.imageEvidence!, security);
-  if (trust.result === 'UNTRUSTED' || trust.result === 'REVOKED' || trust.result === 'INCOMPATIBLE') {
-    throw new Error(`Activation blocked: explicit device Secure Boot result is ${trust.result} (${trust.securityVersionStatus})`);
-  }
   if (security.secureBootV2.status === 'verified' && security.secureBootV2.state !== 'enabled') {
     throw new Error('Activation blocked: Secure Boot V2 is explicitly disabled on the device');
-  }
-  if (security.secureVersion.value !== null && evidence.descriptor.secureVersion < security.secureVersion.value) {
-    throw new Error('Activation blocked: approved application security version is below the readable device eFuse floor');
   }
   const targetPart = options.target === 'ota_0' ? WG1200_CONSTANTS.APP_OTA_0 : WG1200_CONSTANTS.APP_OTA_1;
   const recoverySlot = options.target === 'ota_0' ? 'ota_1' : 'ota_0';
@@ -145,19 +193,34 @@ async function inspectActivationEvidence(transport: any, inspection: any, option
   if (!Buffer.from(targetHeader).equals(Buffer.from(expectedHeader)) || !parseAppDescriptor(targetHeader)) {
     throw new Error(`Activation blocked: ${options.target} header or descriptor differs from the authenticated source`);
   }
-  if (!Buffer.from(recoveryHeader).equals(Buffer.from(expectedHeader)) || !parseAppDescriptor(recoveryHeader)) {
-    throw new Error(`Activation blocked: ${recoverySlot} recovery header or descriptor differs from the authenticated source`);
+  if (evidence.sourceImage.byteLength > targetPart.size) throw new Error(`Activation blocked: target baseline exceeds ${options.target} partition capacity`);
+  const recoveryEvidence = await loadRecoveryEvidence(recoveryHeader, options, evidence.mode, evidence);
+  if (!Buffer.from(recoveryHeader).equals(Buffer.from(recoveryEvidence.sourceImage.subarray(0, 4096)))) {
+    throw new Error(`Activation blocked: ${recoverySlot} header or descriptor differs from its authenticated recovery baseline`);
+  }
+  if (recoveryEvidence.sourceImage.byteLength > recoveryPart.size) throw new Error(`Activation blocked: recovery baseline exceeds ${recoverySlot} partition capacity`);
+  const trust = compareSecureBootTrust(evidence.sourceBoundary.imageEvidence!, security);
+  const recoveryTrust = compareSecureBootTrust(recoveryEvidence.sourceBoundary.imageEvidence!, security);
+  for (const [role, candidateTrust] of [['target', trust], ['recovery', recoveryTrust]] as const) {
+    if (candidateTrust.result === 'UNTRUSTED' || candidateTrust.result === 'REVOKED' || candidateTrust.result === 'INCOMPATIBLE') {
+      throw new Error(`Activation blocked: ${role} firmware has explicit device Secure Boot result ${candidateTrust.result} (${candidateTrust.securityVersionStatus})`);
+    }
+  }
+  for (const [role, candidate] of [['target', evidence], ['recovery', recoveryEvidence]] as const) {
+    if (security.secureVersion.value !== null && candidate.descriptor.secureVersion < security.secureVersion.value) {
+      throw new Error(`Activation blocked: ${role} application security version is below the readable device eFuse floor`);
+    }
   }
   options.progress?.stage(`Checking ${options.target} on-chip MD5`);
   const targetMd5 = await transport.md5FlashRegion(targetPart.offset, evidence.sourceImage.byteLength);
-  options.progress?.finish(targetMd5 === evidence.sourceMd5 ? 'complete' : 'failed', targetMd5 === evidence.sourceMd5 ? 'approved image range matches' : 'approved image range mismatch');
+  options.progress?.finish(targetMd5 === evidence.sourceMd5 ? 'complete' : 'failed', targetMd5 === evidence.sourceMd5 ? 'authenticated target baseline matches' : 'target image mismatch');
   options.progress?.stage(`Checking ${recoverySlot} recovery on-chip MD5`);
-  const recoveryMd5 = await transport.md5FlashRegion(recoveryPart.offset, evidence.sourceImage.byteLength);
-  options.progress?.finish(recoveryMd5 === evidence.sourceMd5 ? 'complete' : 'failed', recoveryMd5 === evidence.sourceMd5 ? 'approved recovery image range matches' : 'recovery image mismatch');
-  const targetMd5Matches = targetMd5 === evidence.sourceMd5;
-  const recoveryMd5Matches = recoveryMd5 === evidence.sourceMd5;
-  if (!targetMd5Matches) throw new Error(`Activation blocked: ${options.target} on-chip MD5 does not match the authenticated source; metadata is unchanged`);
-  if (!recoveryMd5Matches) throw new Error(`Activation blocked: selected recovery slot ${recoverySlot} does not match the authenticated approved image; metadata is unchanged`);
+  const recoveryMd5 = await transport.md5FlashRegion(recoveryPart.offset, recoveryEvidence.sourceImage.byteLength);
+  options.progress?.finish(recoveryMd5 === recoveryEvidence.sourceMd5 ? 'complete' : 'failed', recoveryMd5 === recoveryEvidence.sourceMd5 ? 'authenticated recovery baseline matches' : 'recovery image mismatch');
+  const targetMd5Matches = activationPartitionMatchesBaseline(targetHeader, evidence.sourceImage, targetMd5);
+  const recoveryMd5Matches = activationPartitionMatchesBaseline(recoveryHeader, recoveryEvidence.sourceImage, recoveryMd5);
+  if (!targetMd5Matches) throw new Error(`Activation blocked: ${options.target} on-chip MD5 does not match its authenticated baseline; metadata is unchanged`);
+  if (!recoveryMd5Matches) throw new Error(`Activation blocked: ${recoverySlot} on-chip MD5 does not match its own authenticated recovery baseline; metadata is unchanged`);
   let physicalSha256: string | null = null;
   if (evidence.mode === 'thorough' && targetImage) {
     const boundary = parseEsp32S3ImageBoundary(targetImage);
@@ -165,15 +228,21 @@ async function inspectActivationEvidence(transport: any, inspection: any, option
     physicalSha256 = hashImage(targetImage, boundary.imageLength, `Calculating ${options.target} physical SHA-256`, options.progress);
     if (physicalSha256 !== evidence.sourceSha256) throw new Error('Activation blocked: thorough physical SHA-256 differs from authenticated source');
     const recoveryBoundary = parseEsp32S3ImageBoundary(recoveryImage!);
-    if (recoveryBoundary.status !== 'valid-signature' || recoveryBoundary.imageLength !== evidence.sourceImage.byteLength) throw new Error('Activation blocked: thorough recovery image signature/structure check failed');
+    if (recoveryBoundary.status !== 'valid-signature' || recoveryBoundary.imageLength !== recoveryEvidence.sourceImage.byteLength) throw new Error('Activation blocked: thorough recovery image signature/structure check failed');
     const recoverySha = hashImage(recoveryImage!, recoveryBoundary.imageLength, `Calculating ${recoverySlot} physical SHA-256`, options.progress);
-    if (recoverySha !== evidence.sourceSha256) throw new Error('Activation blocked: thorough recovery SHA-256 differs from authenticated source');
+    if (recoverySha !== recoveryEvidence.sourceSha256) throw new Error('Activation blocked: thorough recovery SHA-256 differs from its authenticated baseline');
   }
   const unknownTrustQualified = qualifiesUnknownSignerTrust({ signerTrust: trust.result, sourceSha256Verified: true,
     sourceSignatureVerified: evidence.sourceBoundary.imageEvidence!.signatureValid, targetMd5Matches, recoveryMd5Matches,
     selectedByMetadata: analysis.selectedByMetadata, recoverySlot, metadataBackupVerified: backupVerified });
+  const recoveryUnknownTrustQualified = qualifiesUnknownSignerTrust({ signerTrust: recoveryTrust.result, sourceSha256Verified: true,
+    sourceSignatureVerified: recoveryEvidence.sourceBoundary.imageEvidence!.signatureValid, targetMd5Matches, recoveryMd5Matches,
+    selectedByMetadata: analysis.selectedByMetadata, recoverySlot, metadataBackupVerified: backupVerified });
+  if (recoveryTrust.result === 'UNKNOWN' && !recoveryUnknownTrustQualified) {
+    throw new Error('Activation blocked: recovery signer trust is unknown and the recovery image does not meet the selected-slot trust qualification');
+  }
   const plan = planOtaActivation({ analysis, target: options.target, actualRunningSlot: null,
-    targetImageValid: evidence.sourceBoundary.status === 'valid-signature', otherImageValid: recoveryMd5Matches,
+    targetImageValid: evidence.sourceBoundary.status === 'valid-signature' && recoveryTrust.result !== 'UNTRUSTED' && recoveryTrust.result !== 'REVOKED' && recoveryTrust.result !== 'INCOMPATIBLE', otherImageValid: recoveryMd5Matches,
     targetImageSha256: physicalSha256, expectedTargetSha256: evidence.sourceSha256, targetDigestMatches: targetMd5Matches,
     targetSignatureTrusted: trust.result === 'TRUSTED', allowUnknownSignerTrust: unknownTrustQualified,
     metadataBackupVerified: backupVerified,
@@ -182,7 +251,7 @@ async function inspectActivationEvidence(transport: any, inspection: any, option
       signerTrust: trust.result, unknownTrustQualified },
     rollbackConfig: 'unknown', antiRollbackConfig: 'unknown' });
   return { raw, analysis, backupVerified, security, trust, plan, descriptor: evidence.descriptor, physicalSha256,
-    targetMd5, recoveryMd5, recoverySlot };
+    targetMd5, recoveryMd5, recoverySlot, recoveryDescriptor: recoveryEvidence.descriptor, recoverySourceSha256: recoveryEvidence.sourceSha256, recoveryTrust };
 }
 
 async function resetNormalBootWithReceiver(port: NodeSerialPort, progress?: ProgressReporter): Promise<void> {
@@ -329,7 +398,7 @@ export async function backupOtaMetadata(options: DeviceOptions & { outputPath: s
   });
 }
 
-export async function dryRunOtaActivation(options: DeviceOptions & { target: 'ota_0' | 'ota_1'; metadataBackupManifest?: string; verificationMode?: OtaStatusVerificationMode }) {
+export async function dryRunOtaActivation(options: ActivationOptions & { target: 'ota_0' | 'ota_1'; metadataBackupManifest?: string }) {
   const evidence = await loadActivationEvidence(options);
   return withOtaDevice(options, async (transport, inspection) => {
     const result = await inspectActivationEvidence(transport, inspection, options, evidence);
@@ -337,6 +406,8 @@ export async function dryRunOtaActivation(options: DeviceOptions & { target: 'ot
       sourceSignature: 'VERIFIED', physicalTargetSha256: result.physicalSha256,
       targetOnChipMd5: result.targetMd5, recoveryOnChipMd5: result.recoveryMd5,
       deviceSignerTrust: result.trust.result, unknownTrustQualified: result.plan.verification?.unknownTrustQualified,
+      targetFirmwareVersion: result.descriptor.version, recoveryFirmwareVersion: result.recoveryDescriptor.version,
+      recoveryFirmwareSha256: result.recoverySourceSha256, recoverySignerTrust: result.recoveryTrust.result,
       selectedRecoverySlot: result.recoverySlot, metadataBackupVerified: result.backupVerified } };
   });
 }
@@ -344,7 +415,7 @@ export async function dryRunOtaActivation(options: DeviceOptions & { target: 'ot
 const WG1200_0834_SHA256 = 'bb5af75dfe1b5df7d973110d834c8b7c26af983acc0ff2728900b3ca88dc19eb';
 
 /** Performs a confirmed one-sector activation through the ESP32 ROM/stub transport. Never called by tests on physical hardware. */
-export async function activateOtaSlot(options: DeviceOptions & { target: 'ota_0' | 'ota_1'; metadataBackupManifest: string;
+export async function activateOtaSlot(options: ActivationOptions & { target: 'ota_0' | 'ota_1'; metadataBackupManifest: string;
   confirm: (plan: ReturnType<typeof planOtaActivation>) => Promise<boolean>; bootLogSeconds?: number; verificationMode?: OtaStatusVerificationMode; onBootLine?: (line: string) => void }) {
   const evidence = await loadActivationEvidence(options);
   let captureResetAfterOpen = false;
@@ -357,7 +428,7 @@ export async function activateOtaSlot(options: DeviceOptions & { target: 'ota_0'
     }
     const plan = prepared.plan;
     if (plan.blockers.length) throw new Error(`Activation blocked: ${plan.blockers.join(' ')}`);
-    options.progress?.log(`OTA ACTIVATION PLAN\nCurrent slot (metadata): ${prepared.analysis.selectedByMetadata}\nTarget slot: ${options.target}\nCurrent sequence: ${prepared.analysis.selectedSequence}\nProposed sequence: ${plan.proposedUpdate.sequence}\nTarget metadata sector address: 0x${plan.proposedUpdate.sectorAddress!.toString(16)}\nWrite length: 4096 bytes\nSource firmware SHA-256: VERIFIED\nSource Secure Boot signature: VERIFIED\nTarget on-chip MD5: MATCH\nRecovery on-chip MD5: MATCH\nDevice signer trust: ${prepared.trust.result}${plan.verification?.unknownTrustQualified ? ' (UNKNOWN qualified by same selected-device recovery image evidence)' : ''}\nTarget full physical SHA-256: ${prepared.physicalSha256 ? 'VERIFIED' : 'not calculated in FAST mode'}\nMetadata backup: VERIFIED\nApplication partitions, NVS, factory, bootloader, and partition table: UNCHANGED`);
+    options.progress?.log(`OTA ACTIVATION PLAN\nCurrent slot (metadata): ${prepared.analysis.selectedByMetadata}\nTarget slot: ${options.target} (${prepared.descriptor.version})\nRecovery slot: ${prepared.recoverySlot} (${prepared.recoveryDescriptor.version})\nCurrent sequence: ${prepared.analysis.selectedSequence}\nProposed sequence: ${plan.proposedUpdate.sequence}\nTarget metadata sector address: 0x${plan.proposedUpdate.sectorAddress!.toString(16)}\nWrite length: 4096 bytes\nTarget firmware SHA-256: VERIFIED\nRecovery firmware SHA-256: VERIFIED\nTarget and recovery Secure Boot signatures: VERIFIED\nTarget on-chip MD5: MATCH\nRecovery on-chip MD5: MATCH\nDevice signer trust: target ${prepared.trust.result}, recovery ${prepared.recoveryTrust.result}${plan.verification?.unknownTrustQualified ? ' (UNKNOWN target trust qualified by selected-device recovery evidence)' : ''}\nTarget full physical SHA-256: ${prepared.physicalSha256 ? 'VERIFIED' : 'not calculated in FAST mode'}\nMetadata backup: VERIFIED\nApplication partitions, NVS, factory, bootloader, and partition table: UNCHANGED`);
     const destinationAddress = plan.proposedUpdate.sectorAddress!;
     const committed = await commitOtaActivationTransaction({ before: raw, plan, transport, confirm: () => options.confirm(plan), signal: options.signal,
       onConfirmationAccepted: () => options.progress?.stage('Revalidating OTA metadata after confirmation'),
@@ -366,6 +437,7 @@ export async function activateOtaSlot(options: DeviceOptions & { target: 'ota_0'
     options.progress?.bytes(4096, 4096);
     options.progress?.finish('complete', 'exact 4096-byte inactive metadata sector independently read back');
     return { target: options.target, address: committed.address, sequence: committed.sequence, metadata: committed.metadata, firmwareVersion: prepared.descriptor.version,
+      recoveryFirmwareVersion: prepared.recoveryDescriptor.version, recoveryFirmwareSha256: prepared.recoverySourceSha256,
       verificationMode: evidence.mode, sourceSha256: evidence.sourceSha256, sourceSignatureVerified: true, physicalSha256: prepared.physicalSha256,
       targetOnChipMd5: prepared.targetMd5, recoveryOnChipMd5: prepared.recoveryMd5, signerTrust: prepared.trust.result,
       unknownTrustQualified: plan.verification?.unknownTrustQualified };
