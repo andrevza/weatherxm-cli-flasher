@@ -16,7 +16,6 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || github.ref_name != 'v0.1.1-rc.1'
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +32,9 @@ jobs:
             target: darwin-arm64
             file: weatherxm-flash-macos-arm64
             node_version: 26.13.0
+          - runner: ubuntu-22.04-arm
+            target: linux-arm64-musl
+            file: weatherxm-flash-linux-arm64-musl
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -43,8 +45,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release tag: $RELEASE_TAG" >&2
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid SemVer release tag: $RELEASE_TAG" >&2
             exit 1
           fi
           tag_commit=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")
@@ -53,33 +55,45 @@ jobs:
             echo "Checkout does not resolve to $RELEASE_TAG" >&2
             exit 1
           }
-          expected="${RELEASE_TAG#v}"
-          actual=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n 1)
-          if [[ "$expected" != "$actual" && "${expected%%-*}" != "$actual" ]]; then
-            echo "Release tag $RELEASE_TAG does not match package version $actual" >&2
+          expected_version="${RELEASE_TAG#v}"
+          expected_base="${expected_version%%[-+]*}"
+          actual_version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n 1)
+          if [[ "$actual_version" != "$expected_version" && "$actual_version" != "$expected_base" ]]; then
+            echo "Release tag $RELEASE_TAG does not match package version $actual_version" >&2
             exit 1
           fi
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$head_commit" >> "$GITHUB_OUTPUT"
-      - name: Install Linux ARM64 runtime dependency for standalone tests
+
+      - name: Install Linux ARM64 glibc runtime dependency for standalone tests
         if: matrix.target == 'linux-arm64'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libatomic1
       - uses: actions/setup-node@v4
+        if: matrix.target != 'linux-arm64-musl'
         with:
           # Linux ARM64 stays on the last release before the SEA page-alignment
-          # regression. Other targets use the current patched release.
+          # regression. Other glibc targets use the current patched release.
           node-version: ${{ matrix.node_version }}
-      - run: npm ci
+      - uses: docker/setup-buildx-action@v3
+        if: matrix.target == 'linux-arm64-musl'
+
       - name: Capture pristine Node ELF layout
         if: matrix.target == 'linux-arm64'
         run: |
           node --version
           readelf -lW "$(command -v node)"
           readelf -dW "$(command -v node)"
-      - run: npm run build:standalone
-      - name: Validate Linux ARM64 executable and native addon ELF layout
+      - name: Install glibc target dependencies
+        if: matrix.target != 'linux-arm64-musl'
+        run: npm ci
+      - name: Build glibc standalone executable
+        if: matrix.target != 'linux-arm64-musl'
+        run: npm run build:standalone
+      - name: Validate Linux ARM64 glibc executable and native addon ELF layout
         if: matrix.target == 'linux-arm64'
         run: |
+          readelf -hW ./dist/${{ matrix.file }} | grep -Eq 'Machine:.*AArch64'
+          readelf -lW ./dist/${{ matrix.file }} | grep -Fq '/lib/ld-linux-aarch64.so.1'
           node scripts/validate-linux-elf.mjs \
             ./dist/${{ matrix.file }} \
             ./node_modules/@serialport/bindings-cpp/prebuilds/linux-arm64/@serialport+bindings-cpp.armv8.glibc.node \
@@ -90,99 +104,51 @@ jobs:
           ldd ./dist/${{ matrix.file }}
           ldd ./node_modules/@serialport/bindings-cpp/prebuilds/linux-arm64/@serialport+bindings-cpp.armv8.glibc.node
           if ldd ./dist/${{ matrix.file }} ./node_modules/@serialport/bindings-cpp/prebuilds/linux-arm64/@serialport+bindings-cpp.armv8.glibc.node | grep -q 'not found'; then
-            echo 'Unresolved dynamic dependency in Linux ARM64 standalone package' >&2
+            echo 'Unresolved dynamic dependency in Linux ARM64 glibc standalone package' >&2
             exit 1
           fi
-      - name: Smoke test standalone executable
+      - name: Validate Linux x64 glibc executable architecture and dependencies
+        if: matrix.target == 'linux-x64'
+        run: |
+          readelf -hW ./dist/${{ matrix.file }} | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
+          readelf -lW ./dist/${{ matrix.file }} | grep -Fq '/lib64/ld-linux-x86-64.so.2'
+          ldd ./dist/${{ matrix.file }}
+          if ldd ./dist/${{ matrix.file }} | grep -q 'not found'; then
+            echo 'Unresolved dynamic dependency in Linux x64 glibc standalone package' >&2
+            exit 1
+          fi
+      - name: Validate macOS ARM64 executable architecture
+        if: matrix.target == 'darwin-arm64'
+        run: |
+          file ./dist/${{ matrix.file }}
+          lipo -archs ./dist/${{ matrix.file }} | grep -qw arm64
+      - name: Smoke test glibc standalone executable
+        if: matrix.target != 'linux-arm64-musl'
         run: |
           ./dist/${{ matrix.file }} --version
           ./dist/${{ matrix.file }} --version --verbose --json
           ./dist/${{ matrix.file }} --help
           ./dist/${{ matrix.file }} firmware list --json
-      - name: Test embedded native binding from an isolated directory
+      - name: Test embedded native binding and source regressions
+        if: matrix.target != 'linux-arm64-musl'
         env:
           WG1200_STANDALONE_BINARY: ${{ github.workspace }}/dist/${{ matrix.file }}
         run: npm test
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.file }}
-          path: dist/${{ matrix.file }}
-          if-no-files-found: error
-          retention-days: 14
-
-  publish:
-    needs: [build, alpine-arm64-musl]
-    if: github.event_name == 'push' && github.ref_name != 'v0.1.1-rc.1'
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: release
-          merge-multiple: true
-      - name: Generate SHA-256 checksums
-        working-directory: release
-        run: sha256sum weatherxm-flash-* > SHA256SUMS
-      - uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          body: |
-            WeatherXM WG1200 CLI ${{ github.ref_name }} is an independent community utility, not an official WeatherXM product or endorsement.
-
-            **Firmware management:** select exact firmware inventory IDs/versions, revalidate verified historical cache entries, inspect signed local images, and stage verified WeatherXM firmware versions into a freshly identified inactive OTA slot. Staging requires backup, device-specific Secure Boot trust, preserved-region checks, and exact interactive confirmation. The generic installer remains blocked.
-
-            **OTA activation:** target and recovery images are authenticated independently. Activation requires an exact current device-bound metadata backup and changes one 4 KiB OTA metadata sector; it does not reflash an application. Fast is the default; Thorough adds full physical image readback and SHA-256 checks.
-
-            **Supported standalone targets:** Linux ARM64 glibc, Linux x64 glibc, macOS ARM64, and Alpine Linux ARM64 musl. The Alpine executable is included as `weatherxm-flash-linux-arm64-musl-${{ github.ref_name }}`.
-
-            Review the embedded build provenance, `SHA256SUMS`, and the versioned safety documentation before using an executable.
-          files: |
-            release/weatherxm-flash-*
-            release/SHA256SUMS
-
-  alpine-arm64-musl:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
-    runs-on: ubuntu-22.04-arm
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
-      - name: Verify selected release tag and package version
-        id: release
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+      - name: Stage glibc executable
+        if: matrix.target != 'linux-arm64-musl'
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release tag: $RELEASE_TAG" >&2
-            exit 1
-          fi
-          tag_commit=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")
-          head_commit=$(git rev-parse HEAD)
-          test "$tag_commit" = "$head_commit" || {
-            echo "Checkout does not resolve to $RELEASE_TAG" >&2
-            exit 1
-          }
-          expected="${RELEASE_TAG#v}"
-          actual=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n 1)
-          if [[ "$expected" != "$actual" && "${expected%%-*}" != "$actual" ]]; then
-            echo "Release tag $RELEASE_TAG does not match package version $actual" >&2
-            exit 1
-          fi
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "commit=$head_commit" >> "$GITHUB_OUTPUT"
-      - name: Set up Docker Buildx on the ARM64 runner
-        uses: docker/setup-buildx-action@v3
-      - name: Verify Docker ARM64 build environment
+          mkdir -p release-artifact
+          cp "dist/${{ matrix.file }}" release-artifact/
+
+      - name: Verify Docker ARM64 build environment for Alpine musl
+        if: matrix.target == 'linux-arm64-musl'
         run: |
           docker version
           docker info
           docker buildx version
           docker buildx inspect --bootstrap
-      - name: Build and test in Alpine ARM64
+      - name: Build and validate Alpine ARM64 musl executable
+        if: matrix.target == 'linux-arm64-musl'
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
@@ -208,65 +174,80 @@ jobs:
           build_image app-build weatherxm-wg1200:alpine-arm64-app-build
           docker run --rm --entrypoint node weatherxm-wg1200:alpine-arm64-app-build scripts/serialport-pty-smoke.mjs
           build_image clean-runtime-test weatherxm-wg1200:alpine-arm64-musl
-          mkdir -p release
+          mkdir -p release-artifact
           container_id=$(docker create weatherxm-wg1200:alpine-arm64-musl)
           docker cp "$container_id:/usr/local/bin/weatherxm-flash-linux-arm64-musl-v0.1.1" \
-            "release/weatherxm-flash-linux-arm64-musl-${RELEASE_TAG}"
+            "release-artifact/weatherxm-flash-linux-arm64-musl-${RELEASE_TAG}"
           docker rm "$container_id"
-          if [[ "$RELEASE_TAG" == "v0.1.1-rc.1" ]]; then
-            package="release/weatherxm-wg1200-${RELEASE_TAG}-alpine-arm64-musl"
-            mkdir -p "$package"
-            cp "release/weatherxm-flash-linux-arm64-musl-${RELEASE_TAG}" \
-              "$package/weatherxm-flash-linux-arm64-musl-v0.1.1"
-            cp LICENSE "$package/LICENSE"
-            cp docs/alpine-home-assistant-install.md "$package/INSTALL.md"
-            cp docs/release-v0.1.1.md "$package/RELEASE-NOTES.md"
-            (cd "$package" && sha256sum weatherxm-flash-linux-arm64-musl-v0.1.1 > SHA256SUMS)
-            tar -C release -czf "release/weatherxm-flash-linux-arm64-musl-${RELEASE_TAG}.tar.gz" \
-              "weatherxm-wg1200-${RELEASE_TAG}-alpine-arm64-musl"
-            (cd release && sha256sum "weatherxm-flash-linux-arm64-musl-${RELEASE_TAG}.tar.gz" > SHA256SUMS)
-            tar -tzf "release/weatherxm-flash-linux-arm64-musl-${RELEASE_TAG}.tar.gz"
-            (cd release && sha256sum -c SHA256SUMS)
-          fi
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' || github.ref_name != 'v0.1.1-rc.1'
         with:
-          name: weatherxm-flash-linux-arm64-musl-${{ steps.release.outputs.tag }}
-          path: release/weatherxm-flash-linux-arm64-musl-${{ steps.release.outputs.tag }}
-          if-no-files-found: error
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref_name == 'v0.1.1-rc.1'
-        with:
-          name: alpine-arm64-musl-prerelease
-          path: |
-            release/weatherxm-flash-linux-arm64-musl-v0.1.1-rc.1.tar.gz
-            release/SHA256SUMS
+          name: ${{ matrix.target }}
+          path: release-artifact/*
           if-no-files-found: error
           retention-days: 14
 
-  publish-alpine-prerelease:
-    needs: alpine-arm64-musl
-    if: github.event_name == 'push' && github.ref_name == 'v0.1.1-rc.1'
+  aggregate:
+    needs: build
     runs-on: ubuntu-22.04
     permissions:
-      contents: write
+      contents: read
+      actions: read
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: alpine-arm64-musl-prerelease
+          path: release
+          merge-multiple: true
+      - name: Verify four target artifacts and generate checksums
+        working-directory: release
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' \
+            weatherxm-flash-linux-arm64 \
+            weatherxm-flash-linux-x64 \
+            weatherxm-flash-macos-arm64 \
+            "weatherxm-flash-linux-arm64-musl-${RELEASE_TAG}" | sort > expected-assets.txt
+          find . -maxdepth 1 -type f -name 'weatherxm-flash-*' -exec basename {} \; | sort > actual-assets.txt
+          diff -u expected-assets.txt actual-assets.txt
+          test "$(wc -l < actual-assets.txt | tr -d ' ')" = 4
+          sha256sum weatherxm-flash-* > SHA256SUMS
+          test "$(wc -l < SHA256SUMS | tr -d ' ')" = 4
+          sha256sum -c SHA256SUMS
+          rm expected-assets.txt actual-assets.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-release-assets
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: aggregate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-release-assets
           path: release
       - uses: softprops/action-gh-release@v2
         with:
-          draft: false
-          prerelease: true
-          name: WeatherXM WG1200 CLI v0.1.1-rc.1 (Alpine ARM64 musl)
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
-            Pre-release candidate for remote testing on Alpine Linux ARM64, including the Home Assistant Terminal & SSH add-on. This is not the final v0.1.1 release and is not an official WeatherXM product or endorsement.
+            WeatherXM WG1200 CLI ${{ github.ref_name }} is an independent community utility, not an official WeatherXM product or endorsement.
 
-            The archive contains only the Alpine ARM64 musl executable, its executable checksum, installation instructions, release notes, and license. The executable was built and tested in a clean Alpine 3.24.3 ARM64 container; no Raspberry Pi or physical WG1200 validation is claimed. PTY checks cover serial data flow but do not verify DTR/RTS reset behavior.
+            **Firmware management:** select exact firmware inventory IDs/versions, revalidate verified historical cache entries, inspect signed local images, and stage verified WeatherXM firmware versions into a freshly identified inactive OTA slot. Staging requires backup, device-specific Secure Boot trust, preserved-region checks, and exact interactive confirmation. The generic installer remains blocked.
 
-            Download the `.tar.gz` and `SHA256SUMS`, verify the archive checksum, extract it, then verify the executable checksum using the included `SHA256SUMS`. See `INSTALL.md` for Home Assistant instructions. Review the safety documentation before connecting hardware.
+            **OTA activation:** target and recovery images are authenticated independently. Activation requires an exact current device-bound metadata backup and changes one 4 KiB OTA metadata sector; it does not reflash an application. Fast is the default; Thorough adds full physical image readback and SHA-256 checks.
+
+            **Supported standalone targets:** Linux ARM64 glibc, Linux x64 glibc, macOS ARM64, and Alpine Linux ARM64 musl. The Alpine executable is included as `weatherxm-flash-linux-arm64-musl-${{ github.ref_name }}`.
+
+            Review embedded build provenance, `SHA256SUMS`, and the safety documentation before using an executable.
           files: |
-            release/weatherxm-flash-linux-arm64-musl-v0.1.1-rc.1.tar.gz
+            release/weatherxm-flash-*
             release/SHA256SUMS
