@@ -41,7 +41,7 @@ jobs:
             archive: weatherxm-flash-linux-arm64-musl.tar.gz
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
       - name: Verify selected release tag and package version
@@ -75,13 +75,13 @@ jobs:
       - name: Install Linux ARM64 glibc runtime dependency for standalone tests
         if: matrix.target == 'linux-arm64'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libatomic1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: matrix.target != 'linux-arm64-musl'
         with:
           # Linux ARM64 stays on the last release before the SEA page-alignment
           # regression. Other glibc targets use the current patched release.
           node-version: ${{ matrix.node_version }}
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         if: matrix.target == 'linux-arm64-musl'
 
       - name: Capture pristine Node ELF layout
@@ -321,10 +321,11 @@ jobs:
               env -i PATH="" "$extracted" --serial-binding-smoke
               WG1200_STANDALONE_BINARY="$extracted" npm test
             '
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           path: release-artifact/*.tar.gz
+          archive: true
           if-no-files-found: error
           retention-days: 14
 
@@ -337,7 +338,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: downloaded-artifacts
       - name: Verify four archives and generate archive checksums
@@ -402,10 +403,11 @@ jobs:
             *) prerelease=false ;;
           esac
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: validated-release-assets
           path: release/*
+          archive: true
           if-no-files-found: error
           retention-days: 14
 
@@ -417,11 +419,11 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: validated-release-assets
           path: release
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           draft: true
           prerelease: ${{ needs.aggregate.outputs.prerelease == 'true' }}
