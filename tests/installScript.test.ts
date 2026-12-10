@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -11,7 +11,7 @@ const dirs: string[] = [];
 
 afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 
-function setup(os: string, arch: string, payload?: string) {
+function setup(os: string, arch: string, payload?: string, libc = 'glibc') {
   const root = mkdtempSync(join(tmpdir(), 'wg1200-install-test-'));
   dirs.push(root);
   const bin = join(root, 'mock-bin');
@@ -20,10 +20,18 @@ function setup(os: string, arch: string, payload?: string) {
   const asset = payload ?? join(root, 'fixture-executable');
   const marker = join(root, 'executed');
   if (!payload) writeFileSync(asset, `#!/bin/sh\nprintf 'ran\\n' >> '${marker}'\ncase "$1" in --version) echo "WeatherXM WG1200 Flasher vtest";; --help) echo "wg1200 help fixture";; *) exit 2;; esac\n`, { mode: 0o755 });
-  const assetName = artifactFor(os, arch);
-  const hash = createHash('sha256').update(readFileSync(asset)).digest('hex');
+  const executableName = executableFor(os, arch, libc);
+  const assetName = `${executableName}.tar.gz`;
+  const archive = join(root, assetName);
+  const staging = join(root, 'named');
+  mkdirSync(staging);
+  copyFileSync(asset, join(staging, executableName));
+  chmodSync(join(staging, executableName), 0o755);
+  execFileSync('tar', ['-czf', archive, '-C', staging, executableName]);
+  const hash = createHash('sha256').update(readFileSync(archive)).digest('hex');
   writeFileSync(join(root, 'SHA256SUMS'), `${hash}  ${assetName}\n`);
   writeFileSync(join(bin, 'uname'), '#!/bin/sh\ncase "$1" in -s) printf "%s\\n" "$WG1200_TEST_OS";; -m) printf "%s\\n" "$WG1200_TEST_ARCH";; *) exit 2;; esac\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'ldd'), '#!/bin/sh\nprintf "%s\\n" "$WG1200_TEST_LIBC"\n', { mode: 0o755 });
   writeFileSync(join(bin, 'curl'), `#!/bin/sh
 set -eu
 output=
@@ -39,7 +47,7 @@ done
 printf '%s\\n' "$url" >> "$WG1200_TEST_URL_LOG"
 case "$url" in
   */SHA256SUMS) /bin/cp "$WG1200_TEST_SUMS" "$output" ;;
-  */"$WG1200_TEST_ASSET_NAME") /bin/cp "$WG1200_TEST_PAYLOAD" "$output" ;;
+  */"$WG1200_TEST_ASSET_NAME") /bin/cp "$WG1200_TEST_ARCHIVE" "$output" ;;
   *) exit 4 ;;
 esac
 `, { mode: 0o755 });
@@ -51,7 +59,9 @@ esac
     WG1200_INSTALL_DIR: installDir,
     WG1200_TEST_OS: os,
     WG1200_TEST_ARCH: arch,
+    WG1200_TEST_LIBC: libc === 'musl' ? 'musl libc' : 'glibc',
     WG1200_TEST_PAYLOAD: asset,
+    WG1200_TEST_ARCHIVE: archive,
     WG1200_TEST_SUMS: join(root, 'SHA256SUMS'),
     WG1200_TEST_ASSET_NAME: assetName,
     WG1200_TEST_URL_LOG: urls,
@@ -60,9 +70,9 @@ esac
   return { root, installDir, assetName, urls, env };
 }
 
-function artifactFor(os: string, arch: string): string {
+function executableFor(os: string, arch: string, libc = 'glibc'): string {
   if (os === 'Darwin' && ['arm64', 'aarch64'].includes(arch)) return 'weatherxm-flash-macos-arm64';
-  if (os === 'Linux' && ['arm64', 'aarch64'].includes(arch)) return 'weatherxm-flash-linux-arm64';
+  if (os === 'Linux' && ['arm64', 'aarch64'].includes(arch)) return libc === 'musl' ? 'weatherxm-flash-linux-arm64-musl' : 'weatherxm-flash-linux-arm64';
   if (os === 'Linux' && ['x86_64', 'amd64'].includes(arch)) return 'weatherxm-flash-linux-x64';
   throw new Error('unsupported test platform');
 }
@@ -73,14 +83,15 @@ function install(env: NodeJS.ProcessEnv) {
 
 describe('wg1200 installer', () => {
   it.each([
-    ['Darwin', 'arm64', 'weatherxm-flash-macos-arm64'],
-    ['Darwin', 'aarch64', 'weatherxm-flash-macos-arm64'],
-    ['Linux', 'aarch64', 'weatherxm-flash-linux-arm64'],
-    ['Linux', 'arm64', 'weatherxm-flash-linux-arm64'],
-    ['Linux', 'x86_64', 'weatherxm-flash-linux-x64'],
-    ['Linux', 'amd64', 'weatherxm-flash-linux-x64'],
-  ])('selects and installs the expected release asset for %s/%s', (os, arch, expectedArtifact) => {
-    const test = setup(os, arch);
+    ['Darwin', 'arm64', 'glibc', 'weatherxm-flash-macos-arm64.tar.gz'],
+    ['Darwin', 'aarch64', 'glibc', 'weatherxm-flash-macos-arm64.tar.gz'],
+    ['Linux', 'aarch64', 'glibc', 'weatherxm-flash-linux-arm64.tar.gz'],
+    ['Linux', 'arm64', 'glibc', 'weatherxm-flash-linux-arm64.tar.gz'],
+    ['Linux', 'arm64', 'musl', 'weatherxm-flash-linux-arm64-musl.tar.gz'],
+    ['Linux', 'x86_64', 'glibc', 'weatherxm-flash-linux-x64.tar.gz'],
+    ['Linux', 'amd64', 'glibc', 'weatherxm-flash-linux-x64.tar.gz'],
+  ])('selects and installs the expected archive for %s/%s (%s)', (os, arch, libc, expectedArtifact) => {
+    const test = setup(os, arch, undefined, libc);
     const result = install(test.env);
     expect(result.status).toBe(0);
     const requestedUrls = readFileSync(test.urls, 'utf8');
@@ -111,6 +122,21 @@ describe('wg1200 installer', () => {
     expect(result.stderr).toContain('failed SHA-256 verification');
     expect(existsSync(join(test.installDir, 'wg1200'))).toBe(false);
     expect(existsSync(test.env.WG1200_TEST_EXECUTION_MARKER)).toBe(false);
+  });
+
+  it('rejects a correctly checksummed archive with extra root contents', () => {
+    const test = setup('Linux', 'x86_64');
+    const staging = join(test.root, 'malicious');
+    mkdirSync(staging);
+    writeFileSync(join(staging, 'weatherxm-flash-linux-x64'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(staging, 'unexpected.txt'), 'extra');
+    execFileSync('tar', ['-czf', test.env.WG1200_TEST_ARCHIVE!, '-C', staging, 'weatherxm-flash-linux-x64', 'unexpected.txt']);
+    const hash = createHash('sha256').update(readFileSync(test.env.WG1200_TEST_ARCHIVE!)).digest('hex');
+    writeFileSync(join(test.root, 'SHA256SUMS'), `${hash}  ${test.assetName}\n`);
+    const result = install(test.env);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('archive must contain exactly weatherxm-flash-linux-x64');
+    expect(existsSync(join(test.installDir, 'wg1200'))).toBe(false);
   });
 
   it('does not overwrite an existing installation or download anything', () => {

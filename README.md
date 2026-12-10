@@ -2,7 +2,7 @@
 
 Independent command-line utility for inspecting, verifying and installing compatible firmware on WeatherXM WG1200 gateways without a browser. It is not an official WeatherXM utility.
 
-Package version: **v0.1.1**, the next stable patch after the published **v0.1.0** release. The repository also retains the historical `v0.1.1-rc.1` Alpine ARM64 musl prerelease tag. The v0.1.1 stable release workflow builds macOS ARM64, Linux ARM64 glibc, and Linux x64 glibc executables; the Alpine musl artifact is separate.
+Package version: **v0.1.1**, the next stable patch after the published **v0.1.0** release. The repository also retains the historical `v0.1.1-rc.1` Alpine ARM64 musl prerelease tag. The v0.1.1 release assets remain raw executables. Starting with v0.1.2, stable and pre-release releases use the same four-platform `.tar.gz` archive format described below.
 
 ## Status
 
@@ -26,12 +26,14 @@ The release workflow builds a self-contained executable with the Node.js runtime
 
 ### Supported platform matrix
 
-| Release artifact | OS and architecture | Minimum validated OS baseline | Status in this project |
+| Archive | Executable inside archive | OS and architecture | Validated runtime baseline |
 | --- | --- | --- | --- |
-| `weatherxm-flash-macos-arm64` | macOS ARM64 (Apple Silicon) | macOS 14 build runner | Stable release workflow target; must be built and runtime-tested on macOS. |
-| `weatherxm-flash-linux-arm64` | Linux ARM64 with glibc (Debian/Ubuntu) | Ubuntu 22.04 build runner | Stable release workflow target; requires the host C/C++ runtime and `libatomic1`; ELF is checked for 16 KiB page compatibility. |
-| `weatherxm-flash-linux-x64` | Linux x64 | Ubuntu 22.04 build runner | Stable release workflow target. |
-| `weatherxm-flash-linux-arm64-musl-v0.1.1` | Linux ARM64 with musl (Alpine/Home Assistant SSH add-on) | Alpine 3.24.3, musl 1.2.6 | Historical `v0.1.1-rc.1` prerelease artifact; see [Alpine/Home Assistant installation](docs/alpine-home-assistant-install.md). |
+| `weatherxm-flash-macos-arm64.tar.gz` | `weatherxm-flash-macos-arm64` | macOS ARM64 (Apple Silicon) | macOS 14 build runner |
+| `weatherxm-flash-linux-arm64.tar.gz` | `weatherxm-flash-linux-arm64` | Linux ARM64 glibc (Debian/Ubuntu/Raspberry Pi OS) | Ubuntu 22.04 build runner; host C/C++ runtime and `libatomic1`; 16 KiB page compatibility checked |
+| `weatherxm-flash-linux-x64.tar.gz` | `weatherxm-flash-linux-x64` | Linux x64 glibc | Ubuntu 22.04 build runner |
+| `weatherxm-flash-linux-arm64-musl.tar.gz` | `weatherxm-flash-linux-arm64-musl` | Alpine ARM64 musl (including compatible Home Assistant Terminal & SSH add-ons) | Alpine 3.24.3, musl 1.2.6 |
+
+The v0.1.1 release remains unchanged and contains raw `weatherxm-flash-*` executable assets. Its historical instructions are [Raspberry Pi OS/Debian](docs/release-installation-linux-arm64.md) and [Alpine/Home Assistant](docs/alpine-home-assistant-install.md). For v0.1.2 and later, use the [archive installation guide](docs/release-installation-archives.md). Each archive contains exactly the executable named in the table; `SHA256SUMS` covers the archives.
 
 The Linux ARM64 glibc executable is for Debian/Ubuntu systems. The musl executable is for Alpine and does not use glibc or require separately installed `libatomic` or `libstdc++`. Choose the right file with `uname -m`, `cat /etc/os-release`, and `ldd --version`; Alpine reports musl. The musl build was tested in an ARM64 Alpine 3.24.3 Docker Desktop VM on Apple Silicon. This is container runtime testing, not physical Raspberry Pi or gateway validation. The SSH add-on is containerized, so it must expose the serial device and grant the add-on process permission to open it.
 
@@ -41,7 +43,7 @@ On macOS, serial adapters commonly appear as `/dev/cu.*` and `/dev/tty.*`; use t
 
 ### Manual installation
 
-Download the matching executable and `SHA256SUMS` from the same trusted GitHub release. The v0.1.1 release uses the artifact names in the stable workflow matrix and the exact tag `v0.1.1`. Verify the checksum in the directory containing the downloaded files:
+For v0.1.1, download the matching raw executable and `SHA256SUMS` from that release. Verify using the historical instructions below. For v0.1.2 and later, download the matching archive and `SHA256SUMS`, verify the archive before extraction, then check executable permissions and run `--version --verbose`; use the [archive installation guide](docs/release-installation-archives.md).
 
 For the Raspberry Pi 5 install and verify commands for the v0.1.1 Linux ARM64 artifact, see [the release installation guide](docs/release-installation-linux-arm64.md).
 
@@ -81,11 +83,11 @@ The macOS executable is ad-hoc signed, not Developer ID signed or notarized. Do 
 
 ### Optional installation script
 
-[`scripts/install-wg1200.sh`](scripts/install-wg1200.sh) detects the OS/architecture, downloads the matching release artifact over HTTPS, checks its entry in `SHA256SUMS`, and only then installs it as `wg1200`. It requires `curl` and `shasum` or `sha256sum` on the target, but no Node.js/npm/Bun. Set `WG1200_GITHUB_REPOSITORY` and `WG1200_RELEASE_TAG` explicitly as shown below; the script has no default repository or release tag. It refuses to overwrite an existing install. Set `WG1200_INSTALL_DIR` to choose another directory.
+[`scripts/install-wg1200.sh`](scripts/install-wg1200.sh) detects OS, architecture and Linux ARM64 libc, downloads the matching archive over HTTPS, verifies its archive entry in `SHA256SUMS`, checks its exact executable contents and permission, and only then installs it as `wg1200`. It requires `curl`, `tar`, and `shasum` or `sha256sum` on the target, but no Node.js/npm/Bun. This installer targets the v0.1.2+ archive format; use the historical manual instructions for v0.1.1. Set `WG1200_GITHUB_REPOSITORY` and `WG1200_RELEASE_TAG` explicitly; it has no default repository or release tag. It refuses to overwrite an existing install. Set `WG1200_INSTALL_DIR` to choose another directory.
 
 ```sh
 sudo env WG1200_GITHUB_REPOSITORY='andrevza/weatherxm-cli-flasher' \
-  WG1200_RELEASE_TAG='v0.1.1' WG1200_INSTALL_DIR='/usr/local/bin' \
+  WG1200_RELEASE_TAG='v0.1.2' WG1200_INSTALL_DIR='/usr/local/bin' \
   sh ./scripts/install-wg1200.sh
 ```
 
@@ -95,13 +97,13 @@ For a per-user install, choose a directory on your `PATH` and run the script wit
 
 ```sh
 WG1200_GITHUB_REPOSITORY='andrevza/weatherxm-cli-flasher' \
-  WG1200_RELEASE_TAG='v0.1.1' WG1200_INSTALL_DIR="$HOME/.local/bin" \
+  WG1200_RELEASE_TAG='v0.1.2' WG1200_INSTALL_DIR="$HOME/.local/bin" \
   sh ./scripts/install-wg1200.sh
 ```
 
 ### Upgrade, uninstall, and build details
 
-To upgrade manually, download the new release files, verify `SHA256SUMS`, then intentionally replace the installed command:
+For releases from v0.1.2, use the [archive installation guide](docs/release-installation-archives.md) to verify and extract the archive before upgrading. These raw executable commands apply to direct-file installs such as historical v0.1.1:
 
 ```sh
 sudo install -m 755 weatherxm-flash-macos-arm64 /usr/local/bin/wg1200
@@ -320,7 +322,7 @@ Tests use fixtures and mocks. They do not connect to a gateway or perform firmwa
 
 ## Release process
 
-The `v0.1.1` tag workflow builds each stable target on a matching GitHub-hosted runner, runs standalone smoke tests, creates `SHA256SUMS`, and creates a draft release after all three build jobs pass. Hardware checks are not a release dependency. The optional [`scripts/read-only-hardware-check.sh`](scripts/read-only-hardware-check.sh) remains available for a manually configured Linux ARM64 runner; it performs read-only checks and never runs `flash`. The reported 0.8.34-to-0.9.4 upgrade used a development CLI and is separately qualified in [the hardware ledger](docs/hardware-validation.md). It does not prove automatic rollback, interruption recovery, or compatibility with every gateway. The previous stable release notes remain at [v0.1.0](docs/release-v0.1.0.md); v0.1.1 scope and limits are in [these release notes](docs/release-v0.1.1.md).
+The v0.1.1 workflow built its historical raw executable assets. Future stable and pre-release tags use the same four-platform archive build, extraction, runtime and checksum validation gates and create a draft release after all four builds pass. Hardware checks are not a release dependency. The optional [`scripts/read-only-hardware-check.sh`](scripts/read-only-hardware-check.sh) remains available for a manually configured Linux ARM64 runner; it performs read-only checks and never runs `flash`. The reported 0.8.34-to-0.9.4 upgrade used a development CLI and is separately qualified in [the hardware ledger](docs/hardware-validation.md). It does not prove automatic rollback, interruption recovery, or compatibility with every gateway. The previous stable release notes remain at [v0.1.0](docs/release-v0.1.0.md); v0.1.1 scope and limits are in [these release notes](docs/release-v0.1.1.md).
 
 The separately guarded `flash weatherxm --stage-only` command is the only application-byte write path; it requires a verified image, live device-specific security checks, a fresh inactive-slot backup, preserved-region validation, and exact confirmation. Automated write regressions use fixtures/mocks. The optional read-only hardware check must never run `flash`.
 

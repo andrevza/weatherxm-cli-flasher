@@ -30,13 +30,21 @@ esac
 os=$(uname -s)
 arch=$(uname -m)
 case "$os:$arch" in
-  Darwin:arm64|Darwin:aarch64) artifact=weatherxm-flash-macos-arm64 ;;
-  Linux:arm64|Linux:aarch64) artifact=weatherxm-flash-linux-arm64 ;;
-  Linux:x86_64|Linux:amd64) artifact=weatherxm-flash-linux-x64 ;;
-  *) fail "unsupported platform: $os/$arch (supported: macOS ARM64, Linux ARM64, Linux x64)" ;;
+  Darwin:arm64|Darwin:aarch64) executable=weatherxm-flash-macos-arm64 ;;
+  Linux:arm64|Linux:aarch64)
+    if ldd --version 2>&1 | grep -qi musl; then
+      executable=weatherxm-flash-linux-arm64-musl
+    else
+      executable=weatherxm-flash-linux-arm64
+    fi
+    ;;
+  Linux:x86_64|Linux:amd64) executable=weatherxm-flash-linux-x64 ;;
+  *) fail "unsupported platform: $os/$arch (supported: macOS ARM64, Linux ARM64 glibc/musl, Linux x64)" ;;
 esac
+artifact="$executable.tar.gz"
 
 command -v curl >/dev/null 2>&1 || fail 'curl is required to download the release'
+command -v tar >/dev/null 2>&1 || fail 'tar is required to inspect and extract the release archive'
 if command -v shasum >/dev/null 2>&1; then
   checksum_tool=shasum
 elif command -v sha256sum >/dev/null 2>&1; then
@@ -72,7 +80,11 @@ else
   (cd "$stage" && sha256sum -c expected-checksum) || fail 'downloaded file failed SHA-256 verification'
 fi
 
-chmod 755 "$stage/$artifact" || fail 'could not mark the verified executable as executable'
-ln "$stage/$artifact" "$target" || fail "$target appeared during installation or could not be created; existing files are never overwritten"
+contents=$(tar -tzf "$stage/$artifact") || fail 'downloaded archive is corrupt or cannot be listed'
+[ "$contents" = "$executable" ] || fail "archive must contain exactly $executable"
+mkdir "$stage/extracted"
+tar -xzf "$stage/$artifact" -C "$stage/extracted" || fail 'could not extract verified release archive'
+[ -x "$stage/extracted/$executable" ] || fail 'archive did not preserve executable permission'
+ln "$stage/extracted/$executable" "$target" || fail "$target appeared during installation or could not be created; existing files are never overwritten"
 printf 'Installed verified wg1200 command at %s\n' "$target"
 printf 'Check it with: %s --version --verbose\n' "$target"

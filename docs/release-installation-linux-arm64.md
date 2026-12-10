@@ -1,5 +1,7 @@
 # Linux ARM64 release installation
 
+This page preserves the raw executable instructions for the historical v0.1.1 release. Releases from v0.1.2 use `.tar.gz` archives; see [archived release installation](release-installation-archives.md).
+
 The v0.1.1 stable release workflow publishes the standalone executable
 `weatherxm-flash-linux-arm64` and a `SHA256SUMS` file. This executable targets
 Linux ARM64 with glibc, including Raspberry Pi OS/Debian/Ubuntu on a Raspberry

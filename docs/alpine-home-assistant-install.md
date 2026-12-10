@@ -1,5 +1,7 @@
 # Alpine Linux ARM64 installation
 
+This page preserves the raw executable instructions for the historical v0.1.1 release. Releases from v0.1.2 use `.tar.gz` archives and persistent `/config` storage; see [archived release installation](release-installation-archives.md).
+
 Use `weatherxm-flash-linux-arm64-musl-v0.1.1` for Alpine Linux on ARM64,
 including the Home Assistant OS Terminal & SSH add-on. The existing
 `weatherxm-flash-linux-arm64` file is the glibc build for Debian and Ubuntu;
